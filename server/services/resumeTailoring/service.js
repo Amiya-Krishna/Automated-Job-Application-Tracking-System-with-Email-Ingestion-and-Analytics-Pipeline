@@ -17,6 +17,7 @@ const { sanitizeResumeText } = require("./textSanitize");
 const { analyzeAts } = require("./matcher");
 const { buildTailoring, resolveProfile, verifyResult } = require("./engine");
 const { toText, exportProfile, EXPORT_FORMATS } = require("./resumeRenderer");
+const { bindLinks } = require("./linkBinding");
 const { extractResumeText } = require("./fileExtract");
 const { parseResume } = require("./resumeParser");
 
@@ -272,10 +273,16 @@ function createResumeTailoringService({
         warnings: parsed.quality.warnings,
       });
 
-    // Keep only destinations observed in the uploaded document. This travels
-    // with the existing profile JSON through tailoring/versioning; no URL is
-    // guessed or reconstructed by the PDF renderer.
-    if (links?.length) parsed.profile.linkAnnotations = links;
+    // Keep only destinations observed in the uploaded document, bound to the
+    // profile leaf (by stable id) whose text carried them. This travels with the
+    // existing profile JSON through tailoring/versioning; no URL is guessed or
+    // reconstructed by the PDF renderer. The raw list is kept for audit.
+    if (links?.length) {
+      parsed.profile.linkAnnotations = links;
+      const report = bindLinks(parsed.profile, links);
+      if (report.unbound.length || report.ambiguous.length || report.unlinkedLabels.length)
+        console.warn("[resume-links] link metadata incomplete:", JSON.stringify({ unbound: report.unbound, ambiguous: report.ambiguous, unlinkedLabels: report.unlinkedLabels }));
+    }
 
     const hash = sha256(text);
     const fileMeta = {

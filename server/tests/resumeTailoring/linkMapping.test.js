@@ -1,0 +1,263 @@
+// Hyperlink identity mapping in the tailored resume PDF.
+// A real PDF with link annotations is generated, pushed through the production
+// pipeline (upload extraction -> parse -> link binding -> tailoring reorder ->
+// PDF export) and every annotation of the result is inspected: project identity
+// -> visible label -> destination URI, rectangle geometry, arrow attachment and
+// colour. Destinations below belong to this test's synthetic upload only; the
+// application itself never contains any URL.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("path");
+const { pathToFileURL } = require("url");
+const PDFDocument = require("pdfkit");
+const { extractResumeText } = require("../../services/resumeTailoring/fileExtract");
+const { parseResume } = require("../../services/resumeTailoring/resumeParser");
+const { bindLinks, ensureLinksBound } = require("../../services/resumeTailoring/linkBinding");
+const { applyChanges } = require("../../services/resumeTailoring/profileOps");
+const { exportProfile } = require("../../services/resumeTailoring/resumeRenderer");
+const { iconTypeFor, ICONS } = require("../../services/resumeTailoring/contactIcons");
+const fx = require("./fixtures");
+
+const U = {
+  repo: "https://github.com/test-user/repodoctor-ai",
+  trackGit: "https://github.com/test-user/job-tracker-platform-with-a-long-repository-name",
+  trackDemo: "https://tracktrail-demo.example.app/",
+  screenGit: "https://github.com/test-user/resume-screening-tool",
+  screenDemo: "https://resume-screening-demo.example.app/",
+  cert1: "https://drive.example.com/file/d/CERT-BLUESTOCK/view",
+  cert2: "https://drive.example.com/file/d/CERT-WADHWANI/view",
+  cert3: "https://drive.example.com/file/d/CERT-IITD-A/view",
+  cert4: "https://drive.example.com/file/d/CERT-IITD-B/view",
+  leet: "https://leetcode.com/u/test-user/",
+  mail: "mailto:amiyakrishna04@gmail.com",
+  li: "https://linkedin.com/in/amiya-krishna",
+  gh: "https://github.com/Amiya-Krishna",
+};
+// line prefix -> [after-marker, label, url]; each label is searched AFTER its marker
+const BODY_LINKS = {
+  "Software Development Intern": [["Fintech", "Certificate", U.cert1]],
+  "Professional Development Program": [["Foundation", "Certificate", U.cert2]],
+  "RepoDoctor AI": [["System", "GitHub", U.repo]],
+  "TrackTrail": [["Platform", "GitHub", U.trackGit], ["GitHub", "Live Demo", U.trackDemo]],
+  "Automated Resume Screening Tool": [["Application", "GitHub", U.screenGit], ["GitHub", "Live Demo", U.screenDemo]],
+  "• Certified in Full Stack": [["(EDC)", "Certificate", U.cert3], ["|", "Certificate", U.cert4]],
+  "• Solved 70+": [["Backtracking.", "LeetCode", U.leet]],
+};
+const CONTACT = [["amiyakrishna04@gmail.com", U.mail], ["linkedin.com/in/amiya-krishna", U.li], ["github.com/Amiya-Krishna", U.gh]];
+
+/** Builds an "uploaded resume" PDF: REFERENCE_RESUME text with real link annotations. */
+function buildUploadedPdf() {
+  return new Promise((resolve) => {
+    const doc = new PDFDocument({ size: "A4", margin: 36 });
+    const chunks = [];
+    doc.on("data", (c) => chunks.push(c));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    let y = 40;
+    for (const line of fx.REFERENCE_RESUME.replace(/●/g, "•").split("\n")) {
+      const bold = /^[A-Z][A-Z /]+$/.test(line);
+      doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(9);
+      const x = 36;
+      const specs = [];
+      for (const [prefix, list] of Object.entries(BODY_LINKS)) if (line.startsWith(prefix)) specs.push(...list.map(([a, l, u]) => ({ a, l, u })));
+      if (line.includes("amiyakrishna04@gmail.com")) for (const [l, u] of CONTACT) specs.push({ a: "", l, u });
+      let cursor = 0;
+      const rects = [];
+      for (const sp of specs) {
+        const from = sp.a ? line.indexOf(sp.a, cursor) + sp.a.length : line.indexOf(sp.l, cursor);
+        const at = line.indexOf(sp.l, from);
+        cursor = at + sp.l.length;
+        rects.push({ x: x + doc.widthOfString(line.slice(0, at)), w: doc.widthOfString(sp.l), u: sp.u });
+      }
+      doc.text(line, x, y, { lineBreak: false });
+      for (const r of rects) doc.link(r.x, y - 1, r.w, 11, r.u);
+      y += 11.5;
+    }
+    doc.end();
+  });
+}
+
+const STD = pathToFileURL(path.join(path.dirname(require.resolve("pdfjs-dist/package.json")), "standard_fonts")).href + "/";
+
+async function inspect(buffer) {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer), standardFontDataUrl: STD, verbosity: 0 }).promise;
+  const page = await doc.getPage(1);
+  const [annots, content, ops] = await Promise.all([page.getAnnotations(), page.getTextContent({ disableCombineTextItems: true }), page.getOperatorList()]);
+  const items = content.items.filter((i) => i.str && i.str.trim()).map((i) => ({ str: i.str, x: i.transform[4], y: i.transform[5], w: i.width }));
+  const links = annots.filter((a) => a.subtype === "Link" && (a.url || a.unsafeUrl)).map((a) => {
+    const [x1, y1, x2, y2] = a.rect;
+    const hit = items.filter((i) => i.y >= y1 - 1 && i.y <= y2 + 1 && i.x < x2 && i.x + i.w > x1).sort((p, q) => p.x - q.x);
+    return { uri: a.url || a.unsafeUrl, x1, y1, x2, y2, hit, label: hit.map((h) => h.str).join("").trim(), baseline: hit[0]?.y };
+  });
+  // fill colour of every shown string
+  const shown = [];
+  let fill = "000000";
+  for (let i = 0; i < ops.fnArray.length; i += 1) {
+    const fn = ops.fnArray[i];
+    if (fn === pdfjs.OPS.setFillRGBColor) fill = String(ops.argsArray[i][0]).replace("#", "").toLowerCase();
+    if (fn === pdfjs.OPS.showText) shown.push({ fill, text: ops.argsArray[i][0].map((g) => g.unicode || "").join("") });
+  }
+  const numPages = doc.numPages;
+  const view = page.view;
+  await doc.destroy();
+  return { links, items, shown, numPages, view };
+}
+
+async function uploadAndExport({ reverse = false, legacy = false } = {}) {
+  const upload = await buildUploadedPdf();
+  const { text, links } = await extractResumeText(upload, { fileName: "r.pdf" });
+  const parsed = parseResume(text);
+  parsed.profile.linkAnnotations = links;
+  if (!legacy) bindLinks(parsed.profile, links);
+  let profile = parsed.profile;
+  if (reverse) {
+    const ids = profile.projects.map((p) => p.id).reverse();
+    profile = applyChanges(profile, [{ op: "reorder", listPath: "projects", after: ids }]);
+  }
+  const { buffer } = await exportProfile(profile, "pdf");
+  return { upload, links, profile, buffer, report: profile.linkReport };
+}
+
+// owner = the entry title whose baseline is the closest at-or-above the link
+const TITLES = ["RepoDoctor AI", "TrackTrail", "Automated Resume Screening Tool", "Software Development Intern", "Professional Development Program", "Certified in Full Stack", "Solved"];
+const ownerOf = (link, items) => {
+  const titles = items.filter((i) => TITLES.some((t) => i.str.startsWith(t)) && i.y >= link.baseline - 0.5 && i.y - link.baseline < 30)
+    .sort((a, b) => a.y - b.y);
+  return titles[0] ? TITLES.find((t) => titles[0].str.startsWith(t)) : null;
+};
+
+const EXPECTED = {
+  "RepoDoctor AI": { GitHub: [U.repo] },
+  TrackTrail: { GitHub: [U.trackGit], "Live Demo": [U.trackDemo] },
+  "Automated Resume Screening Tool": { GitHub: [U.screenGit], "Live Demo": [U.screenDemo] },
+  "Software Development Intern": { Certificate: [U.cert1] },
+  "Professional Development Program": { Certificate: [U.cert2] },
+  "Certified in Full Stack": { Certificate: [U.cert3, U.cert4] },
+  Solved: { LeetCode: [U.leet] },
+};
+
+function mappingTable(res) {
+  const table = {};
+  for (const l of res.links) {
+    const owner = ownerOf(l, res.items);
+    if (!owner) continue;
+    ((table[owner] ??= {})[l.label] ??= []).push({ uri: l.uri, x: l.x1 });
+  }
+  for (const o of Object.values(table)) for (const k of Object.keys(o)) o[k] = o[k].sort((a, b) => a.x - b.x).map((v) => v.uri);
+  return table;
+}
+
+for (const [name, opts] of [["original order", {}], ["projects reordered by tailoring", { reverse: true }], ["legacy profile (flat linkAnnotations only)", { legacy: true, reverse: true }]]) {
+  test(`identity -> label -> URI mapping is exact: ${name}`, async () => {
+    const r = await uploadAndExport(opts);
+    const res = await inspect(r.buffer);
+    assert.deepEqual(mappingTable(res), EXPECTED);
+    // GitHub and Live Demo of one project are distinct destinations
+    const t = mappingTable(res);
+    assert.notEqual(t.TrackTrail.GitHub[0], t.TrackTrail["Live Demo"][0]);
+    assert.notEqual(t["Automated Resume Screening Tool"].GitHub[0], t["Automated Resume Screening Tool"]["Live Demo"][0]);
+    // No destination leaks into another project
+    const track = new Set([U.trackGit, U.trackDemo]);
+    const screen = new Set([U.screenGit, U.screenDemo]);
+    for (const l of res.links) {
+      const o = ownerOf(l, res.items);
+      if (o === "TrackTrail") assert.ok(track.has(l.uri), `TrackTrail has foreign link ${l.uri}`);
+      if (o === "Automated Resume Screening Tool") assert.ok(screen.has(l.uri), `Screening tool has foreign link ${l.uri}`);
+    }
+  });
+}
+
+test("every original link survives tailoring and the upload binds with no gaps", async () => {
+  const r = await uploadAndExport({ reverse: true });
+  const res = await inspect(r.buffer);
+  assert.equal(r.links.length, 13);
+  // the visible phone number is the only link not in the upload; tel: is its literal text
+  assert.equal(res.links.length, r.links.length + 1, "every uploaded annotation survives (+ the tel: of the visible phone number)");
+  assert.deepEqual(r.report.unbound, []);
+  assert.deepEqual(r.report.ambiguous, []);
+  assert.deepEqual(r.report.unlinkedLabels, []);
+  assert.deepEqual(res.links.map((l) => l.uri).filter((u) => !u.startsWith("tel:")).sort(), r.links.map((l) => l.href).sort());
+  // contact destinations come from the upload's annotations, not from guessing
+  const uris = new Set(res.links.map((l) => l.uri));
+  for (const u of [U.mail, U.li, U.gh]) assert.ok(uris.has(u), u);
+});
+
+test("each link has its own tight rectangle; arrow is attached to its own label on the same line", async () => {
+  const r = await uploadAndExport({ reverse: true });
+  const res = await inspect(r.buffer);
+  const ARROW = new Set(["GitHub", "Live Demo", "Certificate", "LeetCode"]);
+  for (const l of res.links) {
+    assert.ok(l.hit.length >= 1, `rect for ${l.uri} covers no text`);
+    assert.ok(l.x2 - l.x1 < 190 && l.y2 - l.y1 < 14, `rect for ${l.label} is not label-sized`);
+    // all text inside the rect sits on ONE baseline = it never spans lines
+    assert.ok(l.hit.every((h) => Math.abs(h.y - l.baseline) < 0.5), `rect ${l.label} spans several lines`);
+    assert.ok(l.x1 >= 27 && l.x2 <= 595.28 - 26, `rect ${l.label} sits on a page edge`);
+    if (ARROW.has(l.label)) {
+      const labelEnd = l.hit[l.hit.length - 1].x + l.hit[l.hit.length - 1].w;
+      const room = l.x2 - labelEnd;
+      assert.ok(room >= 4 && room <= 9, `arrow room ${room.toFixed(2)}pt after "${l.label}" is not attached`);
+      assert.ok(Math.abs(l.x1 - l.hit[0].x) < 1, `rect starts at its own label`);
+    }
+  }
+  // no two rectangles overlap
+  for (let i = 0; i < res.links.length; i += 1) {
+    for (let j = i + 1; j < res.links.length; j += 1) {
+      const a = res.links[i], b = res.links[j];
+      const overlap = a.x1 < b.x2 - 0.01 && b.x1 < a.x2 - 0.01 && a.y1 < b.y2 - 0.01 && b.y1 < a.y2 - 0.01;
+      assert.equal(overlap, false, `annotation overlap: ${a.label} / ${b.label}`);
+    }
+  }
+  // no arrow/annotation stranded at the left margin
+  assert.ok(res.links.every((l) => l.x1 > 40 || /^(?:\+|\d)/.test(l.label)), "annotation at the left page edge");
+});
+
+test("all hyperlinks are blue, nothing else is; PDF is one selectable A4 page", async () => {
+  const r = await uploadAndExport({ reverse: true });
+  const res = await inspect(r.buffer);
+  assert.equal(res.numPages, 1);
+  assert.equal(Math.round(res.view[2]), 595);
+  assert.equal(Math.round(res.view[3]), 842);
+  const labels = new Set(res.links.map((l) => l.label));
+  const blue = res.shown.filter((s) => s.fill === "0b5cad");
+  assert.ok(blue.length >= res.links.length, "link text is blue");
+  for (const b of blue) assert.ok([...labels].some((l) => l.includes(b.text.trim()) && b.text.trim()), `non-link text is blue: "${b.text}"`);
+  for (const s of res.shown) if (labels.has(s.text.trim())) assert.equal(s.fill, "0b5cad", `link "${s.text}" is not blue`);
+  const { PDFParse } = require("pdf-parse");
+  const p = new PDFParse({ data: new Uint8Array(r.buffer) });
+  const text = (await p.getText()).text;
+  await p.destroy();
+  for (const t of ["GitHub", "Live Demo", "Certificate", "LeetCode", "+91 9305559247", "amiyakrishna04@gmail.com", "Automated Resume Screening Tool"]) assert.ok(text.includes(t), t);
+  assert.doesNotMatch(text, /[↗➚]/, "arrow is vector artwork, not a text glyph");
+});
+
+test("a label without upload metadata stays plain text and is reported; no destination is invented", async () => {
+  const upload = await buildUploadedPdf();
+  const { text, links } = await extractResumeText(upload, { fileName: "r.pdf" });
+  const withoutTrackDemo = links.filter((l) => l.href !== U.trackDemo);
+  const parsed = parseResume(text);
+  const report = bindLinks(parsed.profile, withoutTrackDemo);
+  assert.deepEqual(report.unlinkedLabels, [{ leafId: "prj2.h1", label: "Live Demo", missing: 1 }]);
+  const res = await inspect((await exportProfile(parsed.profile, "pdf")).buffer);
+  assert.equal(res.links.length, 13);
+  assert.ok(!res.links.some((l) => l.uri === U.trackDemo));
+  const tracktrailDemo = res.items.find((i) => i.str.includes("Live Demo") && Math.abs(i.y - res.items.find((j) => j.str.startsWith("TrackTrail")).y) < 1);
+  assert.ok(tracktrailDemo && !res.links.some((l) => l.label === "Live Demo" && Math.abs(l.baseline - tracktrailDemo.y) < 1));
+});
+
+test("links live on the profile leaf with a stable id and survive reorder/clone untouched", async () => {
+  const r = await uploadAndExport({});
+  const byId = Object.fromEntries(r.profile.projects.map((p) => [p.id, p.headerLines[0].links?.map((l) => l.href)]));
+  assert.deepEqual(byId, { prj1: [U.repo], prj2: [U.trackGit, U.trackDemo], prj3: [U.screenGit, U.screenDemo] });
+  const reordered = applyChanges(r.profile, [{ op: "reorder", listPath: "projects", after: ["prj3", "prj1", "prj2"] }]);
+  for (const p of reordered.projects) assert.deepEqual(p.headerLines[0].links.map((l) => l.href), byId[p.id]);
+  assert.equal(ensureLinksBound(r.profile), r.profile, "already-bound profiles are not rebound");
+});
+
+test("contact icons are vector artwork from the shared icon set", () => {
+  assert.deepEqual(Object.keys(ICONS).sort(), ["email", "github", "linkedin", "phone"]);
+  assert.equal(iconTypeFor({ type: "phone", text: "+91 1" }), "phone");
+  assert.equal(iconTypeFor({ type: "email", text: "a@b.co" }), "email");
+  assert.equal(iconTypeFor({ type: "link", text: "linkedin.com/in/x" }), "linkedin");
+  assert.equal(iconTypeFor({ type: "link", text: "github.com/x" }), "github");
+  assert.equal(iconTypeFor({ type: "text", text: "Lucknow" }), null);
+});

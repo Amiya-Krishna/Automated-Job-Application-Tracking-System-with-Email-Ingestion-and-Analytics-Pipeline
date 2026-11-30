@@ -11,6 +11,7 @@
 const { LIMITS, MSG } = require("./constants");
 const { baseClean } = require("./textSanitize");
 const { stripHtml } = require("../textUtils");
+const { locateLabel } = require("./linkBinding");
 
 class UploadError extends Error {
   constructor(message, code = "invalid_file", status = 400) {
@@ -72,8 +73,27 @@ async function extractPdf(buf) {
 }
 
 // PDF text extraction does not expose link annotations. Capture them while the
-// original file is available and persist them inside the existing parsed JSON
-// profile (no schema change). We only retain external http(s) destinations.
+// original file is available; service.uploadResume binds each one to the profile
+// leaf whose text carried it (see linkBinding.js) and the profile JSON keeps the
+// raw list for audit (no schema change). Only external destinations are kept.
+// Part of one PDF text run that lies between x1 and x2. A cut that lands inside
+// a word moves to the nearer edge of that word, so a run holding a whole line
+// ("... Platform GitHub | Live Demo") still yields exact per-link labels.
+function sliceItem(it, x1, x2) {
+  if (!it.w || it.str.length === 1) return it.str;
+  const n = it.str.length;
+  const mid = (k) => k > 0 && k < n && /\S/.test(it.str[k - 1]) && /\S/.test(it.str[k]);
+  const snap = (x) => {
+    const i = Math.max(0, Math.min(n, Math.round(((x - it.x) / it.w) * n)));
+    if (!mid(i)) return i;
+    let l = i; let r = i;
+    while (mid(l)) l -= 1;
+    while (mid(r)) r += 1;
+    return i - l <= r - i ? l : r;
+  };
+  return it.str.slice(snap(x1), snap(x2));
+}
+
 async function extractPdfLinks(buf) {
   try {
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -82,30 +102,44 @@ async function extractPdfLinks(buf) {
     for (let n = 1; n <= doc.numPages; n += 1) {
       const page = await doc.getPage(n);
       const [annotations, content] = await Promise.all([page.getAnnotations(), page.getTextContent()]);
+      const items = content.items
+        .filter((item) => item.str && item.transform && item.width >= 0)
+        .map((item) => ({ str: item.str, x: item.transform[4], y: item.transform[5], w: item.width }));
       for (const annotation of annotations) {
         const href = annotation.url || annotation.unsafeUrl;
         if (!/^(?:https?:\/\/|mailto:|tel:)/i.test(href || "") || !Array.isArray(annotation.rect)) continue;
-        const [x1, y1, x2, y2] = annotation.rect;
-        const inRect = content.items
-          .filter((item) => item.str && item.transform && item.transform[4] >= x1 - 2 && item.transform[4] <= x2 + 2 && item.transform[5] >= y1 - 4 && item.transform[5] <= y2 + 4)
-          .sort((a, b) => a.transform[4] - b.transform[4])
-          .map((item) => item.str);
-        const text = inRect.join(" ").trim();
+        const x1 = Math.min(annotation.rect[0], annotation.rect[2]);
+        const x2 = Math.max(annotation.rect[0], annotation.rect[2]);
+        const y1 = Math.min(annotation.rect[1], annotation.rect[3]);
+        const y2 = Math.max(annotation.rect[1], annotation.rect[3]);
+        // Items whose baseline sits inside the rectangle and that overlap it
+        // horizontally. Each is sliced to the overlapping part, so one PDF text
+        // run holding "GitHub | Live Demo" still yields the right label per link.
+        const hits = items
+          .filter((it) => it.y >= y1 - 1 && it.y <= y2 + 1 && it.x < x2 && it.x + it.w > x1)
+          .sort((a, b) => a.x - b.x);
+        const text = hits.map((it) => sliceItem(it, x1, x2)).join("").replace(/\s+/g, " ").trim();
         if (!text) continue;
-        const baseline = content.items.find((item) => item.str && item.transform && Math.abs(item.transform[5] - ((y1 + y2) / 2)) <= 8);
-        const contextItems = baseline
-          ? content.items
-            .filter((item) => item.str && item.transform && Math.abs(item.transform[5] - baseline.transform[5]) <= 2)
-            .sort((a, b) => a.transform[4] - b.transform[4])
-          : [];
-        const context = (contextItems.length ? contextItems : inRect).map((item) => item.str).join(" ").trim();
-        const known = text.match(/GitHub|Live Demo|Certificate|LeetCode/ig);
-        const label = known?.[0] || text.replace(/\s*\|\s*$/, "").trim();
-        const annotationX = Math.min(x1, x2);
-        const occurrence = contextItems
-          .filter((item) => item.transform[4] < annotationX - 1 && item.str.toLowerCase().includes(label.toLowerCase()))
-          .length;
-        links.push({ label, text: label, context: context.slice(0, 500), occurrence, href });
+        // Strip separator bleed ("| Certificate"); the visible text IS the label.
+        const label = text.replace(/^[\s|]+|[\s|]+$/g, "");
+        if (!label) continue;
+        const anchor = hits[0];
+        // How many copies of this label sit to the LEFT of the link on its own
+        // PDF line ("Certificate | Certificate" -> 0 and 1).
+        const leftText = items
+          .filter((it) => Math.abs(it.y - anchor.y) <= 2 && it.x < x1)
+          .sort((a, b) => a.x - b.x)
+          .map((it) => sliceItem(it, -Infinity, x1))
+          .join("");
+        const occurrence = locateLabel(leftText, label).length;
+        const context = items
+          .filter((it) => Math.abs(it.y - anchor.y) <= 2)
+          .sort((a, b) => a.x - b.x)
+          .map((it) => it.str)
+          .join("")
+          .replace(/\s+/g, " ")
+          .trim();
+        links.push({ label, text: label, context: context.slice(0, 500), occurrence, href, page: n, rect: annotation.rect.map((v) => Math.round(v * 100) / 100) });
       }
     }
     await doc.destroy();

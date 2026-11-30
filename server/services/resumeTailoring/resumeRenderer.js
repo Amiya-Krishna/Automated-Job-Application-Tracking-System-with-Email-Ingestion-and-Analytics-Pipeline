@@ -11,12 +11,19 @@ const EXPORT_FORMATS = {
   pdf: { mime: "application/pdf", ext: "pdf" },
 };
 
+const { locateLabel, ensureLinksBound } = require("./linkBinding");
+const { iconTypeFor, drawContactIcon } = require("./contactIcons");
+
 const BULLET_PREFIX = /^\s*(?:[•●▪◦‣∙·▸►➢➤✓✔■□○*]|[-–—](?=\s)|\d{1,2}[.)](?=\s))\s*/;
 
 /** Profile -> ordered list of typed blocks; every exporter walks this. */
 function toBlocks(p) {
   const B = [];
-  const push = (type, text) => { if (text && String(text).trim()) B.push({ type, text: String(text).trim() }); };
+  // `links` are the destinations stored ON the leaf (see linkBinding.js), so a
+  // link can only ever be printed with the leaf that owns it.
+  const push = (type, text, links) => {
+    if (text && String(text).trim()) B.push({ type, text: String(text).trim(), ...(links?.length ? { links } : {}) });
+  };
   const info = p.personalInfo || {};
   push("name", info.name);
   for (const l of info.otherLines || []) push("subtitle", l);
@@ -25,26 +32,26 @@ function toBlocks(p) {
   if (contact) B.push({ type: "contact", text: contact, items: contactItems });
 
   for (const key of p.sectionOrder || []) {
-    if (key === "summary" && p.summary?.text) { push("heading", p.sectionTitles.summary); push("text", p.summary.text); }
+    if (key === "summary" && p.summary?.text) { push("heading", p.sectionTitles.summary); push("text", p.summary.text, p.summary.links); }
     else if (key === "education" && p.education?.length) {
       push("heading", p.sectionTitles.education);
       p.education.forEach((e, i) => {
-        e.lines.forEach((l, li) => push(li === 0 ? "entryHeader" : "line", l.text));
+        e.lines.forEach((l, li) => push(li === 0 ? "entryHeader" : "line", l.text, l.links));
         if (i < p.education.length - 1) B.push({ type: "gap", text: "" });
       });
     } else if ((key === "experience" || key === "projects") && p[key]?.length) {
       push("heading", p.sectionTitles[key]);
       for (const e of p[key]) {
-        e.headerLines.forEach((h, i) => push(i === 0 ? "entryHeader" : "line", h.text));
-        if (e.tech) push("line", e.tech.text);
-        e.bullets.forEach((b) => push("bullet", b.text));
+        e.headerLines.forEach((h, i) => push(i === 0 ? "entryHeader" : "line", h.text, h.links));
+        if (e.tech) push("line", e.tech.text, e.tech.links);
+        e.bullets.forEach((b) => push("bullet", b.text, b.links));
       }
     } else if (key === "skills" && p.skills?.length) {
       push("heading", p.sectionTitles.skills);
       for (const g of p.skills) push("line", `${g.category ? `${g.category}: ` : ""}${g.items.map((i) => i.text).join(", ")}`);
     } else if ((key === "certifications" || key === "achievements") && p[key]?.length) {
       push("heading", p.sectionTitles[key]);
-      for (const c of p[key]) push("bullet", c.text);
+      for (const c of p[key]) push("bullet", c.text, c.links);
     } else {
       const ex = (p.extraSections || []).find((s) => s.id === key);
       if (ex && ex.lines?.length) {
@@ -52,8 +59,8 @@ function toBlocks(p) {
         ex.lines.forEach((l) => {
           const t = String(l.text || "").trim();
           if (!t) return;
-          if (BULLET_PREFIX.test(t)) push("bullet", t.replace(BULLET_PREFIX, "").trim());
-          else push("line", t);
+          if (BULLET_PREFIX.test(t)) push("bullet", t.replace(BULLET_PREFIX, "").trim(), l.links);
+          else push("line", t, l.links);
         });
       }
     }
@@ -155,16 +162,6 @@ function splitTrailingDate(text) {
   return { left: String(text) };
 }
 
-/** Splits non-dated entry headers into bold title + muted link/stack suffix when applicable. */
-function splitEntryAccent(text) {
-  const s = String(text);
-  const linkTail = s.match(/^(.+?)(\s+(?:GitHub|Live Demo|Demo|Code|Repo|Link|Certificate|Portfolio)(?:\s*\|\s*(?:GitHub|Live Demo|Demo|Code|Repo|Link|Certificate|Portfolio))*)$/i);
-  if (linkTail) return { main: linkTail[1], suffix: linkTail[2] };
-  const pipeTail = s.match(/^(.+?)(\s+\|\s+.+)$/);
-  if (pipeTail) return { main: pipeTail[1], suffix: pipeTail[2] };
-  return { main: s, suffix: "" };
-}
-
 // Progressive single-page layout presets (margins 10.0-12.7 mm, body >= 9.0 pt, headings 10-11 pt, name 16-17.5 pt).
 const PDF_PRESETS = [
   { mx: 36, my: 34, name: 17.5, subtitle: 10.2, contact: 9.4, heading: 10.8, entry: 10.0, date: 9.4, body: 9.8, sub: 9.3, lead: 1.5, secGap: 9.0, ruleGap: 4.0, entryGap: 5.0, bulletGap: 1.5, indent: 12.0 },
@@ -187,6 +184,7 @@ class ResumeLayoutError extends Error {
 }
 
 const toUri = (item) => {
+  if (isHref(item?.href)) return item.href; // destination observed in the uploaded file wins
   const raw = String(item?.href || item?.text || "").trim();
   if (item?.type === "email" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return `mailto:${raw.replace(/^mailto:/i, "")}`;
   if (item?.type === "phone" || /^\+?[\d()\s.-]{7,}$/.test(raw)) return `tel:${raw.replace(/^tel:/i, "").replace(/\s/g, "")}`;
@@ -195,36 +193,8 @@ const toUri = (item) => {
   return null;
 };
 
-const linkLabel = (link) => String(link?.label || link?.text || "")
-  .match(/GitHub|Live Demo|Certificate|LeetCode/ig)?.[0] || String(link?.label || link?.text || "").replace(/\s*\|\s*$/, "").trim();
-const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-const labelOccurrences = (text, label) => [...String(text).matchAll(new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"))];
-
-// Small vector marks keep contact details as ordinary selectable text. They are
-// deliberately drawn, not substituted for the contact text, so ATS extraction
-// stays clean. LinkedIn and GitHub use their familiar "in" and cat-mark forms.
-function drawContactIcon(doc, type, x, y, color) {
-  doc.save().lineWidth(0.7).strokeColor(color).fillColor(color);
-  if (type === "phone") {
-    doc.roundedRect(x + 2, y + 2, 6, 9, 2).stroke();
-    doc.circle(x + 5, y + 9.2, 0.55).fill();
-  } else if (type === "email") {
-    doc.rect(x, y + 2, 11, 7).stroke();
-    doc.moveTo(x, y + 2).lineTo(x + 5.5, y + 6).lineTo(x + 11, y + 2).stroke();
-  } else if (/linkedin/i.test(type || "")) {
-    doc.roundedRect(x, y + 1, 11, 11, 1).stroke();
-    // LinkedIn's familiar "in" mark, drawn as vector strokes so it cannot
-    // introduce tiny extracted text that an ATS could mistake for content.
-    doc.circle(x + 2.2, y + 4, 0.55).fill();
-    doc.moveTo(x + 2.2, y + 5.6).lineTo(x + 2.2, y + 10).stroke();
-    doc.moveTo(x + 4.4, y + 10).lineTo(x + 4.4, y + 6.1).quadraticCurveTo(x + 6.7, y + 4.7, x + 8.4, y + 6.5).lineTo(x + 8.4, y + 10).stroke();
-  } else if (/github/i.test(type || "")) {
-    doc.circle(x + 5.5, y + 6.5, 5).stroke();
-    doc.circle(x + 3.7, y + 6, 0.45).fill(); doc.circle(x + 7.3, y + 6, 0.45).fill();
-    doc.moveTo(x + 3.2, y + 9).quadraticCurveTo(x + 5.5, y + 10.3, x + 7.8, y + 9).stroke();
-  } else doc.circle(x + 5.5, y + 6.5, 3.2).stroke();
-  doc.restore();
-}
+const LINK_BLUE = "#0B5CAD";
+const isHref = (v) => /^(?:https?:\/\/|mailto:|tel:)/i.test(v || "");
 
 function renderPdf(p, T) {
   const PDFDocument = require("pdfkit");
@@ -278,100 +248,136 @@ function renderPdf(p, T) {
     const gap = (pts) => { doc.y += pts; };
 
     const blocks = toBlocks(p);
-    const usedLinkAnnotations = new Set();
-    const linksForText = (text) => {
-      const source = String(text);
+
+    // ---- inline text with links ------------------------------------------
+    // PDFKit's `continued` text does not report where each chunk landed, which
+    // is why arrows used to end up at the line start. Linked text is therefore
+    // laid out here: words are wrapped by measured width, every piece is drawn
+    // at an explicit x/y, and each link's clickable rectangle is computed from
+    // those same coordinates, so label, arrow and annotation cannot drift apart.
+    const ARROW_GAP = 0.13; // fractions of the font size
+    const ARROW_SIZE = 0.56;
+    const resolveSpans = (text, links) => {
       const spans = [];
-      for (let i = 0; i < (p.linkAnnotations || []).length; i += 1) {
-        if (usedLinkAnnotations.has(i)) continue;
-        const meta = p.linkAnnotations[i];
-        const label = linkLabel(meta);
-        if (!label || !/^(?:https?:\/\/|mailto:|tel:)/i.test(meta?.href || "")) continue;
-        const occurrences = labelOccurrences(source, label);
-        if (!occurrences.length) continue;
-        // Context is captured from the source line at upload time. Matching it
-        // against this rendered block prevents a generic "GitHub" from being
-        // rebound to a different project after reordering.
-        const contextWords = norm(meta.context).split(" ").filter((w) => w.length >= 5 && !/^(github|certificate|leetcode|live|demo)$/.test(w));
-        if (contextWords.length && !contextWords.some((w) => norm(source).includes(w))) continue;
-        const occurrence = Math.min(Number.isInteger(meta.occurrence) ? meta.occurrence : 0, occurrences.length - 1);
-        const match = occurrences[occurrence];
-        spans.push({ start: match.index, end: match.index + match[0].length, label: match[0], href: meta.href, index: i });
+      for (const l of links || []) {
+        if (!isHref(l?.href)) continue;
+        // The destination is chosen by the leaf that owns it; here we only find
+        // where its label sits inside that leaf's own text.
+        const m = locateLabel(text, l.label)[Number.isInteger(l.occurrence) ? l.occurrence : 0];
+        if (m) spans.push({ start: m.start, end: m.end, label: m.text, href: l.href, arrow: true });
       }
-      // A visible URL is already an explicit destination and is safe to link;
-      // labels without extracted metadata never receive guessed destinations.
-      for (const match of source.matchAll(/https?:\/\/[^\s|,;]+/ig)) {
-        spans.push({ start: match.index, end: match.index + match[0].length, label: match[0], href: match[0], index: null });
-      }
+      // A visible URL already is its own destination.
+      for (const m of String(text).matchAll(/https?:\/\/[^\s|,;]+/ig)) spans.push({ start: m.index, end: m.index + m[0].length, label: m[0], href: m[0], arrow: false });
       spans.sort((a, b) => a.start - b.start || b.end - a.end);
-      const result = [];
+      const out = [];
       let end = -1;
-      for (const span of spans) {
-        if (span.start < end) continue;
-        result.push(span); end = span.end;
-        if (span.index !== null) usedLinkAnnotations.add(span.index);
+      for (const sp of spans) { if (sp.start >= end) { out.push(sp); end = sp.end; } }
+      return out;
+    };
+    const toAtoms = (text, spans) => {
+      const atoms = [];
+      let cur = [];
+      const flush = () => { if (cur.length) { atoms.push(cur); cur = []; } };
+      const plain = (str) => {
+        for (const part of str.split(/(\s+)/)) {
+          if (!part) continue;
+          if (/^\s+$/.test(part)) flush(); else cur.push({ text: part });
+        }
+      };
+      let pos = 0;
+      for (const sp of spans) { plain(text.slice(pos, sp.start)); cur.push({ text: sp.label, link: sp }); pos = sp.end; }
+      plain(text.slice(pos));
+      flush();
+      return atoms;
+    };
+    const makeMeasure = (plainFont, size) => {
+      const wOf = (str, f) => { doc.font(f).fontSize(size); return doc.widthOfString(safe(str)); };
+      const piece = (pc) => (pc.link
+        ? wOf(pc.text, "Helvetica-Bold") + (pc.link.arrow ? size * (ARROW_GAP + ARROW_SIZE) : 0)
+        : wOf(pc.text, plainFont));
+      return { piece, atom: (a) => a.reduce((sum, pc) => sum + piece(pc), 0), space: wOf(" ", plainFont) };
+    };
+    const layoutLines = (atoms, m, width) => {
+      const lines = [];
+      let line = { atoms: [], w: 0 };
+      for (const a of atoms) {
+        const aw = m.atom(a);
+        const add = line.atoms.length ? m.space + aw : aw;
+        if (line.atoms.length && line.w + add > width + 0.01) { lines.push(line); line = { atoms: [a], w: aw }; }
+        else { line.atoms.push(a); line.w += add; }
       }
-      return result;
+      if (line.atoms.length) lines.push(line);
+      return lines;
     };
-    const drawExternalArrow = (x, y, lineHeight, href) => {
-      const size = 5.2;
-      doc.save().lineWidth(0.75).strokeColor("#0B5CAD")
-        .moveTo(x, y + lineHeight * 0.72).lineTo(x + size, y + lineHeight * 0.2)
-        .lineTo(x + size, y + lineHeight * 0.52).moveTo(x + size, y + lineHeight * 0.2)
-        .lineTo(x + size * 0.68, y + lineHeight * 0.2).stroke().restore();
-      doc.link(x - 0.5, y, size + 1.5, lineHeight, href);
-      return size + 2;
+    /** Natural (unwrapped) width of `text` with its links, for fit decisions. */
+    const inlineWidth = (text, links, plainFont, size) => {
+      const m = makeMeasure(plainFont, size);
+      return layoutLines(toAtoms(text, resolveSpans(text, links)), m, Infinity).reduce((mx, l) => Math.max(mx, l.w), 0);
     };
-    const writeLinkedText = (text, x, y, width, { plainFont, plainSize, plainColor, lineGap = 0, align = "left" }) => {
-      const spans = linksForText(text);
+    const drawArrow = (x, baseY, size, color) => {
+      const s = size * ARROW_SIZE;
+      const x0 = x + 0.3, y0 = baseY - 0.4;
+      doc.save().lineWidth(Math.max(0.7, size * 0.085)).lineCap("round").lineJoin("round").strokeColor(color)
+        .moveTo(x0, y0).lineTo(x0 + s - 0.6, y0 - s + 0.6).stroke()
+        .moveTo(x0 + s * 0.12, y0 - s + 0.6).lineTo(x0 + s - 0.6, y0 - s + 0.6).lineTo(x0 + s - 0.6, y0 - s * 0.12).stroke()
+        .restore();
+    };
+    /** Draws text containing links at explicit coordinates; returns the height used. */
+    const writeLinkedText = (text, x, y, width, { plainFont, plainSize, plainColor, lineGap = 0, align = "left" }, links) => {
+      const spans = resolveSpans(text, links);
       if (!spans.length) {
         font(plainFont, plainSize, plainColor);
         doc.text(safe(text), x, y, { width, lineGap, align });
-        return doc.y;
+        return doc.y - y;
       }
-      let cursor = 0;
-      const chunks = [];
-      for (const span of spans) {
-        if (span.start > cursor) chunks.push({ text: text.slice(cursor, span.start) });
-        chunks.push({ text: span.label, href: span.href });
-        cursor = span.end;
-      }
-      if (cursor < text.length) chunks.push({ text: text.slice(cursor) });
-      chunks.forEach((chunk, index) => {
-        const last = index === chunks.length - 1;
-        font(chunk.href ? "Helvetica-Bold" : plainFont, plainSize, chunk.href ? "#0B5CAD" : plainColor);
-        const opts = index === 0
-          ? { width, lineGap, align, continued: !last, ...(chunk.href ? { link: chunk.href } : {}) }
-          : { lineGap, continued: !last, ...(chunk.href ? { link: chunk.href } : {}) };
-        if (index === 0) doc.text(safe(chunk.text), x, y, opts);
-        else doc.text(safe(chunk.text), opts);
-        if (chunk.href) {
-          const arrowW = drawExternalArrow(doc.x + 1, doc.y - doc.currentLineHeight(false), doc.currentLineHeight(false), chunk.href);
-          doc.x += arrowW;
-        }
+      const m = makeMeasure(plainFont, plainSize);
+      const lines = layoutLines(toAtoms(text, spans), m, width);
+      doc.font(plainFont).fontSize(plainSize);
+      const lineH = doc.currentLineHeight(true);
+      const boxH = doc.currentLineHeight(false);
+      doc.font("Helvetica-Bold").fontSize(plainSize);
+      const ascent = (doc._font.ascender / 1000) * plainSize;
+      lines.forEach((line, li) => {
+        const ly = y + li * (lineH + lineGap);
+        const extra = align === "justify" && li < lines.length - 1 && line.atoms.length > 1 ? Math.max(0, (width - line.w) / (line.atoms.length - 1)) : 0;
+        let cx = x;
+        let run = null; // consecutive plain text is emitted as ONE string so ATS extraction keeps normal spacing
+        const flushRun = () => {
+          if (!run) return;
+          font(plainFont, plainSize, plainColor);
+          const spaces = (run.text.match(/ /g) || []).length;
+          doc.text(safe(run.text), run.x, ly, { lineBreak: false, wordSpacing: extra });
+          cx = run.x + doc.widthOfString(safe(run.text)) + extra * spaces;
+          run = null;
+        };
+        line.atoms.forEach((atom, ai) => {
+          if (ai) { // inter-atom space
+            if (run) run.text += " "; else cx += m.space + extra;
+          }
+          for (const pc of atom) {
+            if (!pc.link) { if (!run) run = { x: cx, text: "" }; run.text += pc.text; continue; }
+            flushRun();
+            font("Helvetica-Bold", plainSize, LINK_BLUE);
+            const labelW = doc.widthOfString(safe(pc.text));
+            doc.text(safe(pc.text), cx, ly, { lineBreak: false });
+            let endX = cx + labelW;
+            if (pc.link.arrow) {
+              drawArrow(endX + plainSize * ARROW_GAP, ly + ascent, plainSize, LINK_BLUE);
+              endX += plainSize * (ARROW_GAP + ARROW_SIZE);
+            }
+            // One rectangle per link, covering exactly label + its own arrow.
+            doc.link(cx, ly, endX - cx, boxH, pc.link.href);
+            cx = endX;
+          }
+        });
+        flushRun();
       });
-      return doc.y;
+      doc.x = x;
+      doc.y = y + lines.length * (lineH + lineGap);
+      return doc.y - y;
     };
     let afterEntry = false;
     let hasPrintedHeading = false;
-
-    const wrapContact = (raw) => {
-      const parts = String(raw).split(" | ").map((x) => x.trim()).filter(Boolean);
-      if (parts.length <= 1) return [String(raw)];
-      font("Helvetica", T.contact, MUTED);
-      const sepW = doc.widthOfString(" | ");
-      const lines = [];
-      let cur = "";
-      let curW = 0;
-      for (const part of parts) {
-        const pw = doc.widthOfString(safe(part));
-        if (!cur) { cur = part; curW = pw; }
-        else if (curW + sepW + pw <= W) { cur += ` | ${part}`; curW += sepW + pw; }
-        else { lines.push(cur); cur = part; curW = pw; }
-      }
-      if (cur) lines.push(cur);
-      return lines;
-    };
 
     blocks.forEach((b) => {
       switch (b.type) {
@@ -394,39 +400,50 @@ function renderPdf(p, T) {
           break;
         }
         case "contact": {
-          font("Helvetica", T.contact, MUTED);
-          // Contact text remains actual text and each item gets a URI annotation.
-          // The tiny vector mark is decorative only and never replaces the value.
-          const items = b.items || String(b.text).split(" | ").map((text) => ({ text, type: "text" }));
+          // Contact text stays real, selectable text. Icons are vector artwork
+          // (contactIcons.js) drawn beside it and never replace it. Each linked
+          // item gets one rectangle covering its icon and its own text.
+          const size = T.contact;
+          const iconSize = size * 0.86;
+          const iconGap = 3;
+          const SEP = "  |  ";
+          const items = (b.items || String(b.text).split(" | ").map((text) => ({ text, type: "text" })))
+            .map((item) => ({ item, icon: iconTypeFor(item), uri: toUri(item) }));
+          font("Helvetica", size, MUTED);
+          const sepW = doc.widthOfString(SEP);
+          const widthOf = (e) => (e.icon ? iconSize + iconGap : 0) + doc.widthOfString(safe(e.item.text));
           const lines = [];
           let current = [];
           let currentW = 0;
-          for (const item of items) {
-            const w = 14 + doc.widthOfString(safe(item.text)) + (current.length ? doc.widthOfString("  |  ") : 0);
-            if (current.length && currentW + w > W) { lines.push(current); current = []; currentW = 0; }
-            current.push(item); currentW += 14 + doc.widthOfString(safe(item.text)) + (current.length > 1 ? doc.widthOfString("  |  ") : 0);
+          for (const e of items) {
+            const w = widthOf(e);
+            if (current.length && currentW + sepW + w > W) { lines.push({ entries: current, w: currentW }); current = []; currentW = 0; }
+            currentW += (current.length ? sepW : 0) + w;
+            current.push(e);
           }
-          if (current.length) lines.push(current);
-          for (const lineItems of lines) {
-            const line = lineItems.map((item) => item.text).join("  |  ");
-            const h = textH(line, W, { lineGap: 0.5 });
+          if (current.length) lines.push({ entries: current, w: currentW });
+          const lineH = doc.currentLineHeight(false);
+          const ascent = (doc._font.ascender / 1000) * size;
+          for (const line of lines) {
             const startY = doc.y;
-            const contentW = lineItems.reduce((sum, item, i) => sum + 14 + doc.widthOfString(safe(item.text)) + (i ? doc.widthOfString("  |  ") : 0), 0);
-            let x = M.left + Math.max(0, (W - contentW) / 2);
-            lineItems.forEach((item, i) => {
-              if (i) { doc.text("  |  ", x, startY, { lineBreak: false }); x += doc.widthOfString("  |  "); }
-              const type = item.type === "link" && /linkedin\.com/i.test(item.text) ? "linkedin" : item.type === "link" && /github\.com/i.test(item.text) ? "github" : item.type;
-              drawContactIcon(doc, type, x, startY + 0.4, MUTED);
-              x += 14;
-              const width = doc.widthOfString(safe(item.text));
-              const uri = toUri(item);
-              font("Helvetica", T.contact, uri ? "#0B5CAD" : MUTED);
-              doc.text(safe(item.text), x, startY, { lineBreak: false });
-              if (uri) doc.link(x, startY, width, h, uri);
-              x += width;
+            let x = M.left + Math.max(0, (W - line.w) / 2);
+            line.entries.forEach((e, i) => {
+              if (i) { font("Helvetica", size, MUTED); doc.text(SEP, x, startY, { lineBreak: false }); x += sepW; }
+              const x0 = x;
+              const color = e.uri ? LINK_BLUE : MUTED;
+              if (e.icon) {
+                // icon sits on the text baseline and spans roughly cap height
+                drawContactIcon(doc, e.icon, x, startY + ascent - iconSize + 0.2, iconSize, color);
+                x += iconSize + iconGap;
+              }
+              font("Helvetica", size, color);
+              const tw = doc.widthOfString(safe(e.item.text));
+              doc.text(safe(e.item.text), x, startY, { lineBreak: false });
+              x += tw;
+              if (e.uri) doc.link(x0, startY, x - x0, lineH, e.uri);
             });
-            track(startY + h);
-            doc.y = startY + h + 1;
+            track(startY + lineH);
+            doc.y = startY + lineH + 1.5;
           }
           break;
         }
@@ -454,20 +471,14 @@ function renderPdf(p, T) {
             const dateW = doc.widthOfString(safe(date)) + 1;
             const dateLineH = doc.currentLineHeight(false);
             if (dateW < W * 0.45) {
-              const leftW = W - dateW - 8;
-              const { main, suffix } = splitEntryAccent(left);
-              const measureLeftW = (sz) => {
-                doc.font("Helvetica-Bold").fontSize(sz);
-                let w = doc.widthOfString(safe(main));
-                if (suffix) { doc.font("Helvetica").fontSize(Math.min(sz, T.date)); w += doc.widthOfString(safe(suffix)); }
-                return w;
-              };
+              const leftW = W - dateW - 6;
+              const measureLeftW = (sz) => inlineWidth(left, b.links, "Helvetica-Bold", sz);
               const minReadable = 9.0;
               const entrySize = measureLeftW(T.entry) <= leftW ? T.entry : measureLeftW(minReadable) <= leftW ? minReadable : T.entry;
               const y = doc.y;
               font("Helvetica-Bold", entrySize, INK);
               const entryLineH = doc.currentLineHeight(false);
-              writeLinkedText(left, M.left, y, leftW, { plainFont: "Helvetica-Bold", plainSize: entrySize, plainColor: INK, lineGap: 0.4 });
+              writeLinkedText(left, M.left, y, leftW, { plainFont: "Helvetica-Bold", plainSize: entrySize, plainColor: INK, lineGap: 0.4 }, b.links);
               const leftEndY = Math.max(doc.y, y + entryLineH);
               const dateY = y + Math.max(0, (entrySize - T.date) * 0.75);
               font("Helvetica", T.date, MUTED);
@@ -478,13 +489,13 @@ function renderPdf(p, T) {
             } else {
               font("Helvetica-Bold", T.entry, INK);
               const y = doc.y;
-              writeLinkedText(b.text, M.left, y, W, { plainFont: "Helvetica-Bold", plainSize: T.entry, plainColor: INK, lineGap: 0.4 });
+              writeLinkedText(b.text, M.left, y, W, { plainFont: "Helvetica-Bold", plainSize: T.entry, plainColor: INK, lineGap: 0.4 }, b.links);
               track(doc.y);
             }
           } else {
             const y = doc.y;
             font("Helvetica-Bold", T.entry, INK);
-            writeLinkedText(b.text, M.left, y, W, { plainFont: "Helvetica-Bold", plainSize: T.entry, plainColor: INK, lineGap: 0.4 });
+            writeLinkedText(b.text, M.left, y, W, { plainFont: "Helvetica-Bold", plainSize: T.entry, plainColor: INK, lineGap: 0.4 }, b.links);
             const usedH = Math.max(doc.y - y, doc.currentLineHeight(false));
             track(y + usedH);
             doc.y = y + usedH;
@@ -501,7 +512,7 @@ function renderPdf(p, T) {
           // PDFKit justifies wrapped narrative lines but leaves the final line
           // natural-width, avoiding the stretched-short-line look common in
           // overformatted resumes. The bullet marker itself stays left aligned.
-          writeLinkedText(b.text, M.left + indent, y, W - indent, { plainFont: "Helvetica", plainSize: T.body, plainColor: INK, lineGap: T.lead, align: "justify" });
+          writeLinkedText(b.text, M.left + indent, y, W - indent, { plainFont: "Helvetica", plainSize: T.body, plainColor: INK, lineGap: T.lead, align: "justify" }, b.links);
           track(y + h);
           doc.y = y + h + T.bulletGap;
           break;
@@ -527,7 +538,7 @@ function renderPdf(p, T) {
             // Summary and free-form narrative sections benefit from a balanced
             // right edge. Entry tech lines remain left aligned and muted.
             const align = afterEntry ? "left" : "justify";
-            writeLinkedText(b.text, M.left, y, W, { plainFont: afterEntry ? "Helvetica-Oblique" : "Helvetica", plainSize: afterEntry ? T.sub : T.body, plainColor: afterEntry ? MUTED : INK, lineGap: T.lead, align });
+            writeLinkedText(b.text, M.left, y, W, { plainFont: afterEntry ? "Helvetica-Oblique" : "Helvetica", plainSize: afterEntry ? T.sub : T.body, plainColor: afterEntry ? MUTED : INK, lineGap: T.lead, align }, b.links);
             track(y + h);
             doc.y = y + h + T.bulletGap;
           }
@@ -538,7 +549,10 @@ function renderPdf(p, T) {
   });
 }
 
-async function toPdf(p) {
+async function toPdf(profile) {
+  // Profiles saved before links were bound to their leaves only hold the flat
+  // upload annotations; bind them once, by identity, before rendering.
+  const p = ensureLinksBound(profile);
   for (const preset of PDF_PRESETS) {
     const r = await renderPdf(p, preset);
     if (r.pages === 1 && !r.overflowed) return r.buffer;

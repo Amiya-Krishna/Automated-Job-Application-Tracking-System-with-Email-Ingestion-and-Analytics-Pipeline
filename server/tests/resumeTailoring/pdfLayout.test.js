@@ -139,24 +139,18 @@ test("PDF export: A4, strictly 1 page across short, student, reference and dense
   assert.equal(Buffer.compare(ref1.buffer, ref2.buffer), 0, "PDF generation is byte-for-byte deterministic");
 });
 
-test("PDF export preserves contact and observed body-link destinations as PDF annotations", async () => {
+test("PDF export links contact items from upload metadata, and never invents body-link destinations", async () => {
   const profile = parseResume(fx.REFERENCE_RESUME).profile;
-  profile.linkAnnotations = [
-    { text: "GitHub", href: "https://github.com/example/repo-doctor" },
-    { text: "GitHub | Live Demo", href: "https://github.com/example/tracktrail" },
-    { text: "GitHub | Live Demo", href: "https://github.com/example/screener" },
-  ];
+  // Legacy-style flat metadata without any usable context cannot be tied to one
+  // entry, so it must NOT be attached anywhere (identity mapping is in linkMapping.test.js).
+  profile.linkAnnotations = [{ label: "GitHub", text: "GitHub", href: "https://example.test/ambiguous" }];
   const { buffer } = await exportProfile(profile, "pdf");
   const links = await inspectPdfLinks(buffer);
-  for (const href of [
-    "tel:+919305559247",
-    "mailto:amiyakrishna04@gmail.com",
-    "https://linkedin.com/in/amiya-krishna",
-    "https://github.com/Amiya-Krishna",
-    "https://github.com/example/repo-doctor",
-    "https://github.com/example/tracktrail",
-    "https://github.com/example/screener",
-  ]) assert.ok(links.includes(href), `missing PDF annotation: ${href}`);
+  for (const href of ["tel:+919305559247", "mailto:amiyakrishna04@gmail.com", "https://linkedin.com/in/amiya-krishna", "https://github.com/Amiya-Krishna"]) {
+    assert.ok(links.includes(href), `missing PDF annotation: ${href}`);
+  }
+  assert.ok(!links.includes("https://example.test/ambiguous"), "unbindable metadata must not be attached to a guessed label");
+  assert.equal(links.length, 4, "no other annotations");
 });
 
 test("Reference resume fixture: ATS parsing, section hierarchy, reading order, entry separation and lossless round-trip", async () => {
