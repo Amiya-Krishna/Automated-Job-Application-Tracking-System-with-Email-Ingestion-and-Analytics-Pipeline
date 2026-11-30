@@ -20,8 +20,9 @@ function toBlocks(p) {
   const info = p.personalInfo || {};
   push("name", info.name);
   for (const l of info.otherLines || []) push("subtitle", l);
-  const contact = (info.contactItems || []).map((c) => c.text).join(" | ");
-  push("contact", contact);
+  const contactItems = (info.contactItems || []).filter((c) => c && c.text);
+  const contact = contactItems.map((c) => c.text).join(" | ");
+  if (contact) B.push({ type: "contact", text: contact, items: contactItems });
 
   for (const key of p.sectionOrder || []) {
     if (key === "summary" && p.summary?.text) { push("heading", p.sectionTitles.summary); push("text", p.summary.text); }
@@ -176,6 +177,55 @@ const PDF_PRESETS = [
 
 const FIXED_PDF_DATE = new Date(0);
 
+class ResumeLayoutError extends Error {
+  constructor() {
+    super("This tailored resume cannot fit on one A4 page without removing content or making it unreadable. Shorten the source content, then export again.");
+    this.name = "ResumeLayoutError";
+    this.status = 422;
+    this.code = "resume_does_not_fit_one_page";
+  }
+}
+
+const toUri = (item) => {
+  const raw = String(item?.href || item?.text || "").trim();
+  if (item?.type === "email" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return `mailto:${raw.replace(/^mailto:/i, "")}`;
+  if (item?.type === "phone" || /^\+?[\d()\s.-]{7,}$/.test(raw)) return `tel:${raw.replace(/^tel:/i, "").replace(/\s/g, "")}`;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (/^(?:www\.)?(?:linkedin\.com|github\.com|gitlab\.com)\//i.test(raw)) return `https://${raw}`;
+  return null;
+};
+
+const linkLabel = (link) => String(link?.label || link?.text || "")
+  .match(/GitHub|Live Demo|Certificate|LeetCode/ig)?.[0] || String(link?.label || link?.text || "").replace(/\s*\|\s*$/, "").trim();
+const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const labelOccurrences = (text, label) => [...String(text).matchAll(new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"))];
+
+// Small vector marks keep contact details as ordinary selectable text. They are
+// deliberately drawn, not substituted for the contact text, so ATS extraction
+// stays clean. LinkedIn and GitHub use their familiar "in" and cat-mark forms.
+function drawContactIcon(doc, type, x, y, color) {
+  doc.save().lineWidth(0.7).strokeColor(color).fillColor(color);
+  if (type === "phone") {
+    doc.roundedRect(x + 2, y + 2, 6, 9, 2).stroke();
+    doc.circle(x + 5, y + 9.2, 0.55).fill();
+  } else if (type === "email") {
+    doc.rect(x, y + 2, 11, 7).stroke();
+    doc.moveTo(x, y + 2).lineTo(x + 5.5, y + 6).lineTo(x + 11, y + 2).stroke();
+  } else if (/linkedin/i.test(type || "")) {
+    doc.roundedRect(x, y + 1, 11, 11, 1).stroke();
+    // LinkedIn's familiar "in" mark, drawn as vector strokes so it cannot
+    // introduce tiny extracted text that an ATS could mistake for content.
+    doc.circle(x + 2.2, y + 4, 0.55).fill();
+    doc.moveTo(x + 2.2, y + 5.6).lineTo(x + 2.2, y + 10).stroke();
+    doc.moveTo(x + 4.4, y + 10).lineTo(x + 4.4, y + 6.1).quadraticCurveTo(x + 6.7, y + 4.7, x + 8.4, y + 6.5).lineTo(x + 8.4, y + 10).stroke();
+  } else if (/github/i.test(type || "")) {
+    doc.circle(x + 5.5, y + 6.5, 5).stroke();
+    doc.circle(x + 3.7, y + 6, 0.45).fill(); doc.circle(x + 7.3, y + 6, 0.45).fill();
+    doc.moveTo(x + 3.2, y + 9).quadraticCurveTo(x + 5.5, y + 10.3, x + 7.8, y + 9).stroke();
+  } else doc.circle(x + 5.5, y + 6.5, 3.2).stroke();
+  doc.restore();
+}
+
 function renderPdf(p, T) {
   const PDFDocument = require("pdfkit");
   return new Promise((resolve, reject) => {
@@ -228,6 +278,80 @@ function renderPdf(p, T) {
     const gap = (pts) => { doc.y += pts; };
 
     const blocks = toBlocks(p);
+    const usedLinkAnnotations = new Set();
+    const linksForText = (text) => {
+      const source = String(text);
+      const spans = [];
+      for (let i = 0; i < (p.linkAnnotations || []).length; i += 1) {
+        if (usedLinkAnnotations.has(i)) continue;
+        const meta = p.linkAnnotations[i];
+        const label = linkLabel(meta);
+        if (!label || !/^(?:https?:\/\/|mailto:|tel:)/i.test(meta?.href || "")) continue;
+        const occurrences = labelOccurrences(source, label);
+        if (!occurrences.length) continue;
+        // Context is captured from the source line at upload time. Matching it
+        // against this rendered block prevents a generic "GitHub" from being
+        // rebound to a different project after reordering.
+        const contextWords = norm(meta.context).split(" ").filter((w) => w.length >= 5 && !/^(github|certificate|leetcode|live|demo)$/.test(w));
+        if (contextWords.length && !contextWords.some((w) => norm(source).includes(w))) continue;
+        const occurrence = Math.min(Number.isInteger(meta.occurrence) ? meta.occurrence : 0, occurrences.length - 1);
+        const match = occurrences[occurrence];
+        spans.push({ start: match.index, end: match.index + match[0].length, label: match[0], href: meta.href, index: i });
+      }
+      // A visible URL is already an explicit destination and is safe to link;
+      // labels without extracted metadata never receive guessed destinations.
+      for (const match of source.matchAll(/https?:\/\/[^\s|,;]+/ig)) {
+        spans.push({ start: match.index, end: match.index + match[0].length, label: match[0], href: match[0], index: null });
+      }
+      spans.sort((a, b) => a.start - b.start || b.end - a.end);
+      const result = [];
+      let end = -1;
+      for (const span of spans) {
+        if (span.start < end) continue;
+        result.push(span); end = span.end;
+        if (span.index !== null) usedLinkAnnotations.add(span.index);
+      }
+      return result;
+    };
+    const drawExternalArrow = (x, y, lineHeight, href) => {
+      const size = 5.2;
+      doc.save().lineWidth(0.75).strokeColor("#0B5CAD")
+        .moveTo(x, y + lineHeight * 0.72).lineTo(x + size, y + lineHeight * 0.2)
+        .lineTo(x + size, y + lineHeight * 0.52).moveTo(x + size, y + lineHeight * 0.2)
+        .lineTo(x + size * 0.68, y + lineHeight * 0.2).stroke().restore();
+      doc.link(x - 0.5, y, size + 1.5, lineHeight, href);
+      return size + 2;
+    };
+    const writeLinkedText = (text, x, y, width, { plainFont, plainSize, plainColor, lineGap = 0, align = "left" }) => {
+      const spans = linksForText(text);
+      if (!spans.length) {
+        font(plainFont, plainSize, plainColor);
+        doc.text(safe(text), x, y, { width, lineGap, align });
+        return doc.y;
+      }
+      let cursor = 0;
+      const chunks = [];
+      for (const span of spans) {
+        if (span.start > cursor) chunks.push({ text: text.slice(cursor, span.start) });
+        chunks.push({ text: span.label, href: span.href });
+        cursor = span.end;
+      }
+      if (cursor < text.length) chunks.push({ text: text.slice(cursor) });
+      chunks.forEach((chunk, index) => {
+        const last = index === chunks.length - 1;
+        font(chunk.href ? "Helvetica-Bold" : plainFont, plainSize, chunk.href ? "#0B5CAD" : plainColor);
+        const opts = index === 0
+          ? { width, lineGap, align, continued: !last, ...(chunk.href ? { link: chunk.href } : {}) }
+          : { lineGap, continued: !last, ...(chunk.href ? { link: chunk.href } : {}) };
+        if (index === 0) doc.text(safe(chunk.text), x, y, opts);
+        else doc.text(safe(chunk.text), opts);
+        if (chunk.href) {
+          const arrowW = drawExternalArrow(doc.x + 1, doc.y - doc.currentLineHeight(false), doc.currentLineHeight(false), chunk.href);
+          doc.x += arrowW;
+        }
+      });
+      return doc.y;
+    };
     let afterEntry = false;
     let hasPrintedHeading = false;
 
@@ -271,10 +395,36 @@ function renderPdf(p, T) {
         }
         case "contact": {
           font("Helvetica", T.contact, MUTED);
-          for (const line of wrapContact(b.text)) {
+          // Contact text remains actual text and each item gets a URI annotation.
+          // The tiny vector mark is decorative only and never replaces the value.
+          const items = b.items || String(b.text).split(" | ").map((text) => ({ text, type: "text" }));
+          const lines = [];
+          let current = [];
+          let currentW = 0;
+          for (const item of items) {
+            const w = 14 + doc.widthOfString(safe(item.text)) + (current.length ? doc.widthOfString("  |  ") : 0);
+            if (current.length && currentW + w > W) { lines.push(current); current = []; currentW = 0; }
+            current.push(item); currentW += 14 + doc.widthOfString(safe(item.text)) + (current.length > 1 ? doc.widthOfString("  |  ") : 0);
+          }
+          if (current.length) lines.push(current);
+          for (const lineItems of lines) {
+            const line = lineItems.map((item) => item.text).join("  |  ");
             const h = textH(line, W, { lineGap: 0.5 });
             const startY = doc.y;
-            doc.text(safe(line), M.left, startY, { width: W, align: "center", lineGap: 0.5 });
+            const contentW = lineItems.reduce((sum, item, i) => sum + 14 + doc.widthOfString(safe(item.text)) + (i ? doc.widthOfString("  |  ") : 0), 0);
+            let x = M.left + Math.max(0, (W - contentW) / 2);
+            lineItems.forEach((item, i) => {
+              if (i) { doc.text("  |  ", x, startY, { lineBreak: false }); x += doc.widthOfString("  |  "); }
+              const type = item.type === "link" && /linkedin\.com/i.test(item.text) ? "linkedin" : item.type === "link" && /github\.com/i.test(item.text) ? "github" : item.type;
+              drawContactIcon(doc, type, x, startY + 0.4, MUTED);
+              x += 14;
+              const width = doc.widthOfString(safe(item.text));
+              const uri = toUri(item);
+              font("Helvetica", T.contact, uri ? "#0B5CAD" : MUTED);
+              doc.text(safe(item.text), x, startY, { lineBreak: false });
+              if (uri) doc.link(x, startY, width, h, uri);
+              x += width;
+            });
             track(startY + h);
             doc.y = startY + h + 1;
           }
@@ -317,13 +467,7 @@ function renderPdf(p, T) {
               const y = doc.y;
               font("Helvetica-Bold", entrySize, INK);
               const entryLineH = doc.currentLineHeight(false);
-              if (suffix) {
-                doc.text(safe(main), M.left, y, { width: leftW, continued: true, lineGap: 0.4 });
-                font("Helvetica", Math.min(entrySize, T.date), MUTED);
-                doc.text(safe(suffix), { lineGap: 0.4 });
-              } else {
-                doc.text(safe(main), M.left, y, { width: leftW, lineGap: 0.4 });
-              }
+              writeLinkedText(left, M.left, y, leftW, { plainFont: "Helvetica-Bold", plainSize: entrySize, plainColor: INK, lineGap: 0.4 });
               const leftEndY = Math.max(doc.y, y + entryLineH);
               const dateY = y + Math.max(0, (entrySize - T.date) * 0.75);
               font("Helvetica", T.date, MUTED);
@@ -334,20 +478,13 @@ function renderPdf(p, T) {
             } else {
               font("Helvetica-Bold", T.entry, INK);
               const y = doc.y;
-              doc.text(safe(b.text), M.left, y, { width: W, lineGap: 0.4 });
+              writeLinkedText(b.text, M.left, y, W, { plainFont: "Helvetica-Bold", plainSize: T.entry, plainColor: INK, lineGap: 0.4 });
               track(doc.y);
             }
           } else {
-            const { main, suffix } = tail ? { main: b.text, suffix: "" } : splitEntryAccent(b.text);
             const y = doc.y;
             font("Helvetica-Bold", T.entry, INK);
-            if (suffix) {
-              doc.text(safe(main), M.left, y, { width: W, continued: true, lineGap: 0.4 });
-              font("Helvetica", T.date, MUTED);
-              doc.text(safe(suffix), { lineGap: 0.4 });
-            } else {
-              doc.text(safe(main), M.left, y, { width: W, lineGap: 0.4 });
-            }
+            writeLinkedText(b.text, M.left, y, W, { plainFont: "Helvetica-Bold", plainSize: T.entry, plainColor: INK, lineGap: 0.4 });
             const usedH = Math.max(doc.y - y, doc.currentLineHeight(false));
             track(y + usedH);
             doc.y = y + usedH;
@@ -361,7 +498,10 @@ function renderPdf(p, T) {
           const h = textH(b.text, W - indent, { lineGap: T.lead });
           const y = doc.y;
           doc.text("•", M.left + 2, y, { lineBreak: false });
-          doc.text(safe(b.text), M.left + indent, y, { width: W - indent, lineGap: T.lead });
+          // PDFKit justifies wrapped narrative lines but leaves the final line
+          // natural-width, avoiding the stretched-short-line look common in
+          // overformatted resumes. The bullet marker itself stays left aligned.
+          writeLinkedText(b.text, M.left + indent, y, W - indent, { plainFont: "Helvetica", plainSize: T.body, plainColor: INK, lineGap: T.lead, align: "justify" });
           track(y + h);
           doc.y = y + h + T.bulletGap;
           break;
@@ -384,7 +524,10 @@ function renderPdf(p, T) {
             font(afterEntry ? "Helvetica-Oblique" : "Helvetica", afterEntry ? T.sub : T.body, afterEntry ? MUTED : INK);
             const h = textH(b.text, W, { lineGap: T.lead });
             const y = doc.y;
-            doc.text(safe(b.text), M.left, y, { width: W, lineGap: T.lead });
+            // Summary and free-form narrative sections benefit from a balanced
+            // right edge. Entry tech lines remain left aligned and muted.
+            const align = afterEntry ? "left" : "justify";
+            writeLinkedText(b.text, M.left, y, W, { plainFont: afterEntry ? "Helvetica-Oblique" : "Helvetica", plainSize: afterEntry ? T.sub : T.body, plainColor: afterEntry ? MUTED : INK, lineGap: T.lead, align });
             track(y + h);
             doc.y = y + h + T.bulletGap;
           }
@@ -395,48 +538,15 @@ function renderPdf(p, T) {
   });
 }
 
-// Last-resort compaction ONLY when content genuinely exceeds 1 A4 page even at the tightest
-// readable layout (10 mm margins, 9.0 pt body). Never drops an entire section or entry.
-function trimLongestEntryBullet(profile) {
-  const candidates = [];
-  for (let i = (profile.projects || []).length - 1; i >= 0; i -= 1) {
-    const p = profile.projects[i];
-    if (p.bullets.length > 1) candidates.push({ bullets: p.bullets, rank: i });
-  }
-  for (let i = (profile.experience || []).length - 1; i >= 0; i -= 1) {
-    const e = profile.experience[i];
-    if (e.bullets.length > 1) candidates.push({ bullets: e.bullets, rank: i });
-  }
-  if (!candidates.length) return false;
-  candidates.sort((a, b) => b.bullets.length - a.bullets.length);
-  candidates[0].bullets.pop();
-  return true;
-}
-
 async function toPdf(p) {
   for (const preset of PDF_PRESETS) {
     const r = await renderPdf(p, preset);
     if (r.pages === 1 && !r.overflowed) return r.buffer;
   }
-  const compact = JSON.parse(JSON.stringify(p));
-  const tightest = PDF_PRESETS[PDF_PRESETS.length - 1];
-  for (let guard = 0; guard < 80; guard += 1) {
-    if (!trimLongestEntryBullet(compact)) break;
-    const r = await renderPdf(compact, tightest);
-    if (r.pages === 1 && !r.overflowed) return r.buffer;
-  }
-  // If summary alone is multi-paragraph/long after bullet trimming, keep leading sentences.
-  if (compact.summary?.text && compact.summary.text.length > 220) {
-    const sentences = compact.summary.text.split(/(?<=[.!?])\s+/).filter(Boolean);
-    while (sentences.length > 1) {
-      sentences.pop();
-      compact.summary.text = sentences.join(" ");
-      const r = await renderPdf(compact, tightest);
-      if (r.pages === 1 && !r.overflowed) return r.buffer;
-    }
-  }
-  const fallback = await renderPdf(compact, tightest);
-  return fallback.buffer;
+  // Never mutate or remove supplied resume content just to satisfy a page
+  // target. A two-page PDF with hidden omissions is worse than a clear export
+  // error the applicant can act on.
+  throw new ResumeLayoutError();
 }
 
 async function exportProfile(profile, format, opts = {}) {
@@ -451,4 +561,4 @@ async function exportProfile(profile, format, opts = {}) {
   return { buffer: body, mime: f.mime, ext: f.ext };
 }
 
-module.exports = { splitTrailingDate, toBlocks, toText, toMarkdown, toHtml, exportProfile, EXPORT_FORMATS };
+module.exports = { ResumeLayoutError, splitTrailingDate, toBlocks, toText, toMarkdown, toHtml, exportProfile, EXPORT_FORMATS };

@@ -260,7 +260,7 @@ function createResumeTailoringService({
     { buffer, fileName, mimeType },
     { syncProfile = false } = {},
   ) {
-    const { text: extracted, format } = await extractResumeText(buffer, {
+    const { text: extracted, format, links } = await extractResumeText(buffer, {
       fileName,
     });
     const { text, truncated } = sanitizeResumeText(extracted, {
@@ -271,6 +271,11 @@ function createResumeTailoringService({
       throw new HttpError(422, "resume_unreadable", MSG.PARSE_FAILED, {
         warnings: parsed.quality.warnings,
       });
+
+    // Keep only destinations observed in the uploaded document. This travels
+    // with the existing profile JSON through tailoring/versioning; no URL is
+    // guessed or reconstructed by the PDF renderer.
+    if (links?.length) parsed.profile.linkAnnotations = links;
 
     const hash = sha256(text);
     const fileMeta = {
@@ -1225,7 +1230,17 @@ function createResumeTailoringService({
       profile = v.profile;
       name = `${v.snapshot.baseProfile.personalInfo?.name || "resume"}_${v.targetCompany}_${v.targetTitle}`;
     }
-    const out = await exportProfile(profile, format);
+    let out;
+    try {
+      out = await exportProfile(profile, format);
+    } catch (e) {
+      // The renderer refuses to silently drop facts when a source resume is
+      // genuinely too dense for a readable one-page A4 export.
+      if (e?.code === "resume_does_not_fit_one_page") {
+        throw new HttpError(422, e.code, e.message);
+      }
+      throw e;
+    }
     return { ...out, filename: `${safeFile(name)}.${out.ext}` };
   }
 

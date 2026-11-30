@@ -38,6 +38,16 @@ async function inspectPdfGeometry(buffer) {
   return { numPages: doc.numPages, width: vp.width, height: vp.height, items };
 }
 
+async function inspectPdfLinks(buffer) {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer), verbosity: 0 }).promise;
+  const links = (await (await doc.getPage(1)).getAnnotations())
+    .map((annotation) => annotation.url || annotation.unsafeUrl)
+    .filter(Boolean);
+  await doc.destroy();
+  return links;
+}
+
 async function render(text) {
   const parsed = parseResume(text);
   const { buffer, mime, ext } = await exportProfile(parsed.profile, "pdf");
@@ -129,6 +139,26 @@ test("PDF export: A4, strictly 1 page across short, student, reference and dense
   assert.equal(Buffer.compare(ref1.buffer, ref2.buffer), 0, "PDF generation is byte-for-byte deterministic");
 });
 
+test("PDF export preserves contact and observed body-link destinations as PDF annotations", async () => {
+  const profile = parseResume(fx.REFERENCE_RESUME).profile;
+  profile.linkAnnotations = [
+    { text: "GitHub", href: "https://github.com/example/repo-doctor" },
+    { text: "GitHub | Live Demo", href: "https://github.com/example/tracktrail" },
+    { text: "GitHub | Live Demo", href: "https://github.com/example/screener" },
+  ];
+  const { buffer } = await exportProfile(profile, "pdf");
+  const links = await inspectPdfLinks(buffer);
+  for (const href of [
+    "tel:+919305559247",
+    "mailto:amiyakrishna04@gmail.com",
+    "https://linkedin.com/in/amiya-krishna",
+    "https://github.com/Amiya-Krishna",
+    "https://github.com/example/repo-doctor",
+    "https://github.com/example/tracktrail",
+    "https://github.com/example/screener",
+  ]) assert.ok(links.includes(href), `missing PDF annotation: ${href}`);
+});
+
 test("Reference resume fixture: ATS parsing, section hierarchy, reading order, entry separation and lossless round-trip", async () => {
   const res = await render(fx.REFERENCE_RESUME);
   assertOnePageAtsInvariants(res, "REFERENCE");
@@ -198,6 +228,16 @@ test("PDF export: text is real, ordered, ATS-extractable; sections keep their or
   assert.ok(order.every((i) => i >= 0) && order[0] < order[1] && order[1] < order[2], JSON.stringify(order));
   const s = await render(fx.STUDENT_RESUME);
   assert.ok(s.text.indexOf("EDUCATION") < s.text.indexOf("PROJECTS"));
+});
+
+test("PDF export justifies wrapped summary and narrative bullet lines without changing page geometry", async () => {
+  const res = await render(fx.REFERENCE_RESUME);
+  assertOnePageAtsInvariants(res, "JUSTIFIED_REFERENCE");
+  const contentWidth = 595.28 - (31 * 2); // reference fixture selects the 31pt preset
+  const summaryLine = res.geom.items.find((it) => it.str.startsWith("B.Tech Computer Science student"));
+  const narrativeLine = res.geom.items.find((it) => it.str.startsWith("Built a repair pipeline that generates patches"));
+  assert.ok(summaryLine && summaryLine.w >= contentWidth - 1, "summary line is justified to the content width");
+  assert.ok(narrativeLine && narrativeLine.w >= contentWidth - 14, "wrapped narrative bullet line is justified inside its indent");
 });
 
 test("Visual & layout regression suite across all 7 required resume edge scenarios", async () => {
@@ -307,7 +347,7 @@ Data Analyst Intern — MetricWorks | May 2025 - Jul 2025
   }
 });
 
-test("Extreme multi-page resume still fits strictly on 1 A4 page without dropping any section", async () => {
+test("Overfull resumes report a one-page layout error rather than silently deleting facts", async () => {
   const mega = `Extreme Candidate
 extreme@example.com | github.com/extreme
 
@@ -338,11 +378,8 @@ B.Tech Computer Science, Institute of Technology | 2020 - 2024
 CERTIFICATIONS
 • Cloud Practitioner Certification
 `;
-  const res = await render(mega);
-  assertOnePageAtsInvariants(res, "EXTREME");
-  for (const sec of ["SUMMARY", "TECHNICAL SKILLS", "EXPERIENCE", "PROJECTS", "EDUCATION", "CERTIFICATIONS"]) {
-    assert.ok(res.text.includes(sec), `EXTREME lost section ${sec}`);
-  }
+  const profile = parseResume(mega).profile;
+  await assert.rejects(() => exportProfile(profile, "pdf"), { code: "resume_does_not_fit_one_page" });
 });
 
 test("End-to-end tailoring + approval + PDF download on Reference Resume preserves facts and stays 1 page", async (t) => {
