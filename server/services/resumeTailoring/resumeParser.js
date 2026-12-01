@@ -16,6 +16,7 @@
 
 const { baseClean } = require("./textSanitize");
 const { PARSER_VERSION } = require("./constants");
+const { hasWebUrl } = require("./linkBinding");
 
 const HEADING_NAMES = {
   summary: ["summary", "professional summary", "career summary", "profile", "professional profile", "objective", "career objective", "about me", "about"],
@@ -43,7 +44,6 @@ const DATE_RANGE_RE = new RegExp(`(?:${MONTH}\\.?\\s+)?(?:19|20)\\d{2}\\s*(?:[-â
 const SINGLE_DATE_TAIL_RE = new RegExp(`(?:^|[\\s|,\\u2013\\u2014-])(?:(?:expected\\s+)?${MONTH}\\.?\\s+(?:19|20)\\d{2}|expected\\s+(?:19|20)\\d{2}|present|current)\\s*$`, "i");
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const PHONE_RE = /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?)?\d{3,5}[\s.-]?\d{3,5}(?!\d)/;
-const URL_RE = /(?:https?:\/\/[^\s|,;]+|(?:www\.)?(?:linkedin\.com|github\.com|gitlab\.com|bitbucket\.org|leetcode\.com|hackerrank\.com|codeforces\.com|kaggle\.com|medium\.com|stackoverflow\.com|behance\.net|dribbble\.com)\/[^\s|,;]+|[a-z0-9-]+\.(?:dev|io|me|app|xyz|tech|ai|vercel\.app|netlify\.app|github\.io|pages\.dev)(?:\/[^\s|,;]*)?)/i;
 
 const isBullet = (line) => BULLET_RE.test(line);
 const stripBullet = (line) => line.replace(BULLET_RE, "").trim();
@@ -190,7 +190,7 @@ function parseSkills(lines) {
   return groups;
 }
 
-const CONTACT_PLATFORM_SEG_RE = /^(?:portfolio|website|personal\s+site|blog|linkedin|github|gitlab|bitbucket|leetcode|hackerrank|codeforces|kaggle|behance|dribbble)\s*(?::\s*\S+|$)/i;
+const CONTACT_PLATFORM_SEG_RE = /^(?:portfolio|website|personal\s+(?:website|site)|blog|linkedin|github|gitlab|bitbucket|leetcode|hackerrank|codeforces|kaggle|behance|dribbble)\s*(?::\s*\S+|$)/i;
 
 // ---------------------------------------------------------------- header
 function parseHeader(lines) {
@@ -199,7 +199,7 @@ function parseHeader(lines) {
   if (!nonEmpty.length) return personal;
 
   let nameIdx = nonEmpty.findIndex(
-    (l) => !EMAIL_RE.test(l) && !URL_RE.test(l) && !/\d{5,}/.test(l) && l.length <= 60 && !isBullet(l),
+    (l) => !EMAIL_RE.test(l) && !hasWebUrl(l) && !/\d{5,}/.test(l) && l.length <= 60 && !isBullet(l),
   );
   if (nameIdx === -1) nameIdx = 0;
   personal.name = nonEmpty[nameIdx];
@@ -211,7 +211,7 @@ function parseHeader(lines) {
     const collected = [];
     for (const seg of segs) {
       if (EMAIL_RE.test(seg)) { collected.push({ type: "email", text: seg }); anyContact = true; }
-      else if (URL_RE.test(seg)) { collected.push({ type: "link", text: seg }); anyContact = true; }
+      else if (hasWebUrl(seg)) { collected.push({ type: "link", text: seg }); anyContact = true; }
       else if (PHONE_RE.test(seg) && /\d{7,}/.test(seg.replace(/\D/g, "")) && seg.replace(/\D/g, "").length <= 15 && !/[a-z]{4,}/i.test(seg.replace(/\+?\d[\d\s().-]*/g, ""))) {
         collected.push({ type: "phone", text: seg }); anyContact = true;
       } else if (CONTACT_PLATFORM_SEG_RE.test(seg)) {

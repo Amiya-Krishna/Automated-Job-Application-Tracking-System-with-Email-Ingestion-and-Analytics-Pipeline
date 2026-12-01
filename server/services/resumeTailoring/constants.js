@@ -3,7 +3,7 @@
 // change: cached parses/analyses are keyed on them, so a bump invalidates
 // stale cache entries instead of serving results from old rules.
 module.exports = {
-  PARSER_VERSION: "rp-1.1",
+  PARSER_VERSION: "rp-1.2",
   TAXONOMY_VERSION: "tx-2026.09.1",
   VALIDATOR_VERSION: "ev-1.0",
 

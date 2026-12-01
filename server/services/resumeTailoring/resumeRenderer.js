@@ -520,7 +520,10 @@ function renderPdf(p, T, { allowMultiPage = false, phoneEnabled = true } = {}) {
           const iconGap = 3;
           const SEP = "  |  ";
           const items = (b.items || String(b.text).split(" | ").map((text) => ({ text, type: "text" })))
-            .map((item) => ({ item, icon: iconTypeFor(item), linkInfo: resolveContactLinks(item, { phoneEnabled }) }));
+            .map((item) => {
+              const linkInfo = resolveContactLinks(item, { phoneEnabled });
+              return { item, linkInfo, icon: iconTypeFor(item, linkInfo) };
+            });
           font(FONT_REG, size, MUTED);
           const sepW = doc.widthOfString(SEP);
           const widthOf = (e) => (e.icon ? iconSize + iconGap : 0) + doc.widthOfString(safe(e.item.text));

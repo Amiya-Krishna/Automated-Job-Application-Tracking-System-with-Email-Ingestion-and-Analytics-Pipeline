@@ -26,9 +26,39 @@ const KNOWN_LABELS = [
 const REPORTED_LABELS = ["Live Demo", "GitHub", "Certificate"];
 
 const KNOWN_HOST_RE = /^(?:www\.)?(?:linkedin\.com|github\.com|gitlab\.com|bitbucket\.org|leetcode\.com|hackerrank\.com|codeforces\.com|kaggle\.com|medium\.com|stackoverflow\.com|behance\.net|dribbble\.com)\/\S+/i;
-const PERSONAL_DOMAIN_RE = /^(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:dev|io|me|app|xyz|tech|ai|co|org|net|com|in|uk|de|ca|vercel\.app|netlify\.app|github\.io|pages\.dev)(?:\/\S*)?$/i;
+const WWW_DOMAIN_RE = /^www\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})(?:[/?#]\S*)?$/i;
+const BARE_DOMAIN_RE = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+([a-z]{2,24})(?:[/?#]\S*)?$/;
+const NON_WEB_EXTENSIONS = new Set([
+  "js", "ts", "jsx", "tsx", "mjs", "cjs", "py", "rb", "cs", "cpp", "cc",
+  "java", "kt", "swift", "php", "css", "scss", "sass", "less", "html", "htm",
+  "json", "xml", "yml", "yaml", "toml", "ini", "sql", "txt", "md", "mdx",
+  "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv",
+  "png", "jpg", "jpeg", "svg", "gif", "webp", "ico", "mp3", "mp4", "wav",
+  "zip", "tar", "gz", "rar", "7z", "exe", "dll", "so", "dylib", "bin",
+  "env", "log", "lock", "bak", "tmp", "map",
+]);
 const SAFE_SCHEME_RE = /^(?:https?:\/\/|mailto:|tel:)/i;
 const UNSAFE_SCHEME_RE = /^(?:javascript|data|vbscript|file):/i;
+
+function isWebsiteDomain(raw) {
+  const s = String(raw || "").trim().replace(/[),;.!?]+$/, "");
+  if (!s || /\s|@/.test(s)) return false;
+  if (KNOWN_HOST_RE.test(s)) return true;
+  const wwwMatch = s.match(WWW_DOMAIN_RE);
+  if (wwwMatch) return !NON_WEB_EXTENSIONS.has(wwwMatch[1].toLowerCase());
+  const bareMatch = s.match(BARE_DOMAIN_RE);
+  return Boolean(bareMatch && !NON_WEB_EXTENSIONS.has(bareMatch[1]));
+}
+
+function hasWebUrl(text) {
+  const str = String(text || "");
+  if (/https?:\/\/\S+/i.test(str)) return true;
+  for (const rawTok of str.split(/[\s|,;<>()[\]"']+/).filter(Boolean)) {
+    if (rawTok.includes("@")) continue;
+    if (isWebsiteDomain(rawTok)) return true;
+  }
+  return false;
+}
 
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const compact = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -80,7 +110,7 @@ function normalizeHref(raw, hintType = null) {
     return null;
   }
   if (KNOWN_HOST_RE.test(s)) return `https://${s}`;
-  if (PERSONAL_DOMAIN_RE.test(s)) return `https://${s}`;
+  if (isWebsiteDomain(s)) return `https://${s}`;
   return null;
 }
 
@@ -160,7 +190,7 @@ function matchContactAnnotation(contacts, ann, visible) {
   const exact = pool.filter((c) => compact(c.text) === vC);
   if (exact.length === 1) return { contact: exact[0], mode: "whole", matchedText: exact[0].text };
 
-  // 1b. Exact token/label match inside a prefixed contact item (e.g. "Portfolio: amiyakrishna.dev", "LinkedIn: /in/amiya-krishna", "GitHub: /Amiya-Krishna")
+  // 1b. Exact token/label match inside a prefixed contact item (e.g. "Portfolio: www.amiyakrishna.dev", "LinkedIn: /in/amiya-krishna", "GitHub: /Amiya-Krishna")
   // Requires annotation context so a bare legacy label like "GitHub" without context never attaches to "github.com/user".
   const cleanVis = cleanExtractedLabel(visible);
   const boundaryOk = (str, hit) =>
@@ -431,7 +461,7 @@ function resolveContactLinks(item, { phoneEnabled = true } = {}) {
     return { mode: "plain", spans: [], href: null, type: "phone" };
   }
 
-  // If the item carries bound sub-spans (e.g. "Portfolio: amiyakrishna.dev"), link only those spans.
+  // If the item carries bound sub-spans (e.g. "Portfolio: www.amiyakrishna.dev"), link only those spans.
   if (Array.isArray(item.links) && item.links.length) {
     const spans = resolveTextLinkSpans(text, item.links).map((s) => ({ ...s, arrow: false }));
     if (spans.length) {
@@ -448,7 +478,7 @@ function resolveContactLinks(item, { phoneEnabled = true } = {}) {
     return { mode: "whole", spans: [], href, type: item.linkType || classifyLinkType(href, text) };
   }
 
-  // Prefixed contact item in plain/pasted text with an actual domain (e.g. "Portfolio: amiyakrishna.dev", "GitHub: github.com/user")
+  // Prefixed contact item in plain/pasted text with an actual domain (e.g. "Portfolio: www.amiyakrishna.dev", "GitHub: github.com/user")
   const prefixMatch = text.match(/^((?:Portfolio|Website|Personal Website|Blog|LinkedIn|GitHub|GitLab|Bitbucket|LeetCode|HackerRank|Codeforces|Kaggle|Email|Phone)\s*:\s*)(.+)$/i);
   if (prefixMatch) {
     const target = prefixMatch[2].trim();
@@ -494,6 +524,8 @@ module.exports = {
   compact,
   KNOWN_LABELS,
   isSafeHref,
+  isWebsiteDomain,
+  hasWebUrl,
   normalizeHref,
   classifyLinkType,
   buildLinkMetadata,
