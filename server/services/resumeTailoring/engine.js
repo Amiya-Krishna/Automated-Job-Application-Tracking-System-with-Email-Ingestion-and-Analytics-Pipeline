@@ -323,6 +323,8 @@ function buildTailoring({ profile, facts, match, resumeText, provider, log = () 
       let feedback = [];
 
       for (let attempt = 0; attempt < 2 && pending.length; attempt += 1) {
+        const pendingIds = new Set(pending.map((u) => u.id));
+        const pendingCondenseIds = chosenCondenseIds.filter((id) => pendingIds.has(id));
         let resp;
         try {
           resp = await provider.generateTailoring({
@@ -330,11 +332,11 @@ function buildTailoring({ profile, facts, match, resumeText, provider, log = () 
             forbiddenTerms,
             conservative: attempt > 0,
             feedback,
-            ...(chosenCondenseIds.length ? { condenseUnitIds: chosenCondenseIds } : {}),
+            ...(pendingCondenseIds.length ? { condenseUnitIds: pendingCondenseIds } : {}),
           });
-          aiUsage = resp.usage || aiUsage;
-          aiServedBy = resp.servedBy || aiServedBy;
-          aiFallbackUsed = aiFallbackUsed || Boolean(resp.fallbackUsed);
+          aiUsage = resp?.usage || aiUsage;
+          aiServedBy = resp?.servedBy || aiServedBy;
+          aiFallbackUsed = aiFallbackUsed || Boolean(resp?.fallbackUsed);
         } catch (err) {
           aiStatus = "failed";
           warnings.push("AI rewriting was unavailable, so only reordering suggestions are shown. Your resume was not changed.");
@@ -344,15 +346,21 @@ function buildTailoring({ profile, facts, match, resumeText, provider, log = () 
         const byId = new Map(pending.map((u) => [u.id, u]));
         const failedNow = new Map();
         const seen = new Set();
-        for (const rw of resp.rewrites) {
+        for (const rw of resp?.rewrites || []) {
           const unit = byId.get(rw.unitId);
           if (!unit || seen.has(rw.unitId)) continue; // unknown / duplicate unit ids are ignored
           seen.add(rw.unitId);
           if (normalizeForCompare(rw.proposed) === normalizeForCompare(unit.text)) continue; // no-op
-          const res = provider.validateTailoring({
-            proposed: rw.proposed, original: unit.text, support: supportFor(unit, resumeText), forbiddenTerms,
-            kind: unit.kind === "summary" ? "summary" : "bullet",
-          });
+          let res;
+          try {
+            res = provider.validateTailoring({
+              proposed: rw.proposed, original: unit.text, support: supportFor(unit, resumeText), forbiddenTerms,
+              kind: unit.kind === "summary" ? "summary" : "bullet",
+            });
+          } catch (err) {
+            log("validate_failed", err.message);
+            res = { ok: false, violations: [{ code: "validation_error", detail: "Validation failed unexpectedly." }] };
+          }
           const linkCheck = preservesBoundLinks(unit, rw.proposed);
           if (res.ok && linkCheck.ok) accepted.set(unit.id, { unit, proposed: rw.proposed.trim() });
           else failedNow.set(unit.id, { unit, proposed: rw.proposed, violations: [...(res.violations || []), ...(linkCheck.violations || [])] });
@@ -481,6 +489,8 @@ function verifyResult({ source, result, applied, resumeText, forbiddenTerms }) {
     }
     const r = validateRewrite({ proposed: c.proposedText, original: u.text, support: supportFor(u, resumeText), forbiddenTerms, kind: u.kind === "summary" ? "summary" : "bullet" });
     if (!r.ok) for (const v of r.violations) violations.push({ ...v, detail: `${c.unitId}: ${v.detail}` });
+    const linkCheck = preservesBoundLinks(u, c.proposedText);
+    if (!linkCheck.ok) for (const v of linkCheck.violations) violations.push({ ...v, detail: `${c.unitId}: ${v.detail}` });
   }
   return { ok: violations.length === 0, violations };
 }

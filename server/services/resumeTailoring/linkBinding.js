@@ -223,10 +223,13 @@ function matchContactAnnotation(contacts, ann, visible) {
     return { contact: compactMatches[0], mode: "whole", matchedText: compactMatches[0].text };
   }
 
-  // 1d. Reverse inclusion for contact URIs (mailto:/tel:) when annotation text includes extra label text
+  // 1d. Reverse inclusion or exact normalized URI match for contact URIs (mailto:/tel:)
   if (isContactHref(ann.href)) {
     const partial = pool.filter((c) => compact(c.text) && vC.includes(compact(c.text)));
     if (partial.length === 1) return { contact: partial[0], mode: "whole", matchedText: partial[0].text };
+    const normAnn = normalizeHref(ann.href);
+    const byUri = normAnn ? pool.filter((c) => normalizeHref(c.text, c.type) === normAnn) : [];
+    if (byUri.length === 1) return { contact: byUri[0], mode: "whole", matchedText: byUri[0].text };
   }
 
   return null;
@@ -274,7 +277,7 @@ function bindLinks(profile, annotations) {
     );
     const contactMatch = bodyOwnsContext ? null : matchContactAnnotation(contacts, ann, visible);
     if (contactMatch) {
-      const { contact, mode, matchedText } = contactMatch;
+      const { contact, mode, matchedText, hit } = contactMatch;
       const linkType = classifyLinkType(href, `${contact.text} ${matchedText}`);
       if (mode === "whole") {
         if (contact.href && contact.href !== href) {
@@ -287,9 +290,10 @@ function bindLinks(profile, annotations) {
         }
       } else {
         contact.links = contact.links || [];
-        // Occurrence within this single contact item (usually 0; ann.occurrence is across the full header line)
+        // Occurrence within this single contact item derived from the matched span offset.
         const hitsInItem = locateLabel(contact.text, matchedText);
-        const occ = Math.min(Number.isInteger(ann.occurrence) ? ann.occurrence : 0, Math.max(0, hitsInItem.length - 1));
+        const exactIdx = hit ? hitsInItem.findIndex((h) => h.start === hit.start) : -1;
+        const occ = exactIdx >= 0 ? exactIdx : Math.min(Number.isInteger(ann.occurrence) ? ann.occurrence : 0, Math.max(0, hitsInItem.length - 1));
         const already = contact.links.find((l) => compact(l.label) === compact(matchedText) && (l.occurrence || 0) === occ);
         if (already && already.href !== href) {
           report.ambiguous.push({ label: visible, href, reason: "contact sub-link already has another destination" });
@@ -400,8 +404,20 @@ function resolveTextLinkSpans(text, links = []) {
   for (const l of links || []) {
     const href = normalizeHref(l?.href || l?.url) || (isSafeHref(l?.href || l?.url) ? String(l.href || l.url).trim() : null);
     if (!href) continue;
-    const matches = locateLabel(str, l.label);
-    const m = matches[Number.isInteger(l.occurrence) ? l.occurrence : 0] || matches[0];
+    let m = null;
+    if (
+      Number.isInteger(l.start) &&
+      Number.isInteger(l.end) &&
+      l.start >= 0 &&
+      l.end <= str.length &&
+      l.end > l.start &&
+      (!l.displayText || str.slice(l.start, l.end) === l.displayText)
+    ) {
+      m = { start: l.start, end: l.end, text: str.slice(l.start, l.end) };
+    } else {
+      const matches = locateLabel(str, l.label);
+      m = matches[Number.isInteger(l.occurrence) ? l.occurrence : 0] || matches[0];
+    }
     if (m) {
       const isRawUrl = /^https?:\/\/|^www\./i.test(m.text);
       spans.push({
@@ -413,12 +429,13 @@ function resolveTextLinkSpans(text, links = []) {
         url: href,
         type: l.type || classifyLinkType(href, m.text),
         arrow: !isRawUrl,
+        bound: true,
       });
     }
   }
 
   // Detect explicit URLs written inline in text (http(s)://..., www...., or well-known profile domains)
-  const inlineUrlRe = /(?:https?:\/\/[^\s|,;<>()[\]"']+|\b(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:linkedin\.com\/(?:in|company)|github\.com|gitlab\.com|leetcode\.com\/(?:u)?|hackerrank\.com|codeforces\.com\/profile)\/[^\s|,;<>()[\]"']+))/gi;
+  const inlineUrlRe = /(?:https?:\/\/[^\s|,;<>()[\]"']+|\b(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:linkedin\.com\/(?:in|company)|github\.com|gitlab\.com|bitbucket\.org|leetcode\.com\/(?:u)?|hackerrank\.com|codeforces\.com\/profile|kaggle\.com|behance\.net|dribbble\.com)\/[^\s|,;<>()[\]"']+))/gi;
   for (const m of str.matchAll(inlineUrlRe)) {
     const raw = m[0].replace(/[.,;:!?]+$/, "");
     if (!raw) continue;
@@ -433,10 +450,11 @@ function resolveTextLinkSpans(text, links = []) {
       url: href,
       type: classifyLinkType(href, raw),
       arrow: false,
+      bound: false,
     });
   }
 
-  spans.sort((a, b) => a.start - b.start || (b.arrow ? 1 : 0) - (a.arrow ? 1 : 0) || b.end - a.end);
+  spans.sort((a, b) => a.start - b.start || (b.bound ? 1 : 0) - (a.bound ? 1 : 0) || (b.arrow ? 1 : 0) - (a.arrow ? 1 : 0) || b.end - a.end);
   const out = [];
   let cursor = -1;
   for (const sp of spans) {
@@ -447,6 +465,9 @@ function resolveTextLinkSpans(text, links = []) {
   }
   return out;
 }
+
+const CONTACT_PREFIX_RE = /^((?:Portfolio|Website|Personal Website|Web|Site|Homepage|Blog|LinkedIn|GitHub|GitLab|Bitbucket|LeetCode|HackerRank|Codeforces|Kaggle|Email|Mail|E-mail|Phone|Mobile|Tel|Cell|Resume|CV|Twitter|X)\s*:\s*)(.+)$/i;
+const INLINE_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 /**
  * Resolves clickable hyperlink behavior for a single contact item across PDF,
@@ -467,6 +488,29 @@ function resolveContactLinks(item, { phoneEnabled = true } = {}) {
     if (spans.length) {
       return { mode: "spans", spans, href: null, type: item.linkType || spans[0].type };
     }
+    const prefixFallback = text.match(CONTACT_PREFIX_RE);
+    const firstHref = item.links
+      .map((l) => normalizeHref(l?.href || l?.url) || (isSafeHref(l?.href || l?.url) ? String(l.href || l.url).trim() : null))
+      .find(Boolean);
+    if (prefixFallback && firstHref) {
+      const target = prefixFallback[2].trim();
+      const start = text.indexOf(target, prefixFallback[1].length);
+      return {
+        mode: "spans",
+        spans: [{
+          start,
+          end: start + target.length,
+          label: target,
+          displayText: target,
+          href: firstHref,
+          url: firstHref,
+          type: classifyLinkType(firstHref, text),
+          arrow: false,
+        }],
+        href: null,
+        type: item.linkType || classifyLinkType(firstHref, text),
+      };
+    }
   }
 
   // Explicit href bound from uploaded PDF/DOCX wins
@@ -479,10 +523,10 @@ function resolveContactLinks(item, { phoneEnabled = true } = {}) {
   }
 
   // Prefixed contact item in plain/pasted text with an actual domain (e.g. "Portfolio: www.amiyakrishna.dev", "GitHub: github.com/user")
-  const prefixMatch = text.match(/^((?:Portfolio|Website|Personal Website|Blog|LinkedIn|GitHub|GitLab|Bitbucket|LeetCode|HackerRank|Codeforces|Kaggle|Email|Phone)\s*:\s*)(.+)$/i);
+  const prefixMatch = text.match(CONTACT_PREFIX_RE);
   if (prefixMatch) {
     const target = prefixMatch[2].trim();
-    const hint = /^email/i.test(prefixMatch[1]) ? "email" : /^phone/i.test(prefixMatch[1]) ? "phone" : null;
+    const hint = /^(?:e-?mail|mail)/i.test(prefixMatch[1]) ? "email" : /^(?:phone|mobile|tel|cell)/i.test(prefixMatch[1]) ? "phone" : null;
     if (hint === "phone" && !phoneEnabled) return { mode: "plain", spans: [], href: null, type: "phone" };
     const uri = normalizeHref(target, hint);
     if (uri) {
@@ -512,6 +556,29 @@ function resolveContactLinks(item, { phoneEnabled = true } = {}) {
       return { mode: "plain", spans: [], href: null, type: "phone" };
     }
     return { mode: "whole", spans: [], href: uri, type: item.linkType || classifyLinkType(uri, text) };
+  }
+
+  // Fallback: resolve inline URLs or email addresses embedded inside a composite contact item
+  const inlineSpans = resolveTextLinkSpans(text, []);
+  for (const m of text.matchAll(INLINE_EMAIL_RE)) {
+    const addr = m[0];
+    const mailHref = normalizeHref(addr, "email");
+    if (mailHref && !inlineSpans.some((s) => m.index < s.end && m.index + addr.length > s.start)) {
+      inlineSpans.push({
+        start: m.index,
+        end: m.index + addr.length,
+        label: addr,
+        displayText: addr,
+        href: mailHref,
+        url: mailHref,
+        type: "email",
+        arrow: false,
+      });
+    }
+  }
+  inlineSpans.sort((a, b) => a.start - b.start);
+  if (inlineSpans.length) {
+    return { mode: "spans", spans: inlineSpans, href: null, type: item.linkType || inlineSpans[0].type };
   }
 
   return { mode: "plain", spans: [], href: null, type: item.type || "text" };

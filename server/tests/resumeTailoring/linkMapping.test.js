@@ -547,11 +547,11 @@ test("contact icons are vector artwork from the shared icon set", () => {
   );
   assert.equal(
     iconTypeFor({ type: "link", text: "Portfolio: www.elena.design" }),
-    null,
+    "website",
   );
   assert.equal(
     iconTypeFor({ type: "link", text: "Website: marcus.studio" }),
-    null,
+    "website",
   );
   assert.equal(
     iconTypeFor({
@@ -559,7 +559,7 @@ test("contact icons are vector artwork from the shared icon set", () => {
       text: "LinkedIn: /in/x",
       links: [{ href: "https://linkedin.com/in/x" }],
     }),
-    null,
+    "linkedin",
   );
   assert.equal(
     iconTypeFor({
@@ -567,6 +567,10 @@ test("contact icons are vector artwork from the shared icon set", () => {
       text: "GitHub: /x",
       links: [{ href: "https://github.com/x" }],
     }),
+    "github",
+  );
+  assert.equal(
+    iconTypeFor({ type: "link", text: "Portfolio: not-a-domain" }),
     null,
   );
   assert.equal(iconTypeFor({ type: "link", text: "Portfolio" }), null);
@@ -671,7 +675,7 @@ Software Engineer — Example Corp | Jan 2024 - Present
     "all 7 unprefixed linked contact items render vector logos",
   );
 
-  // Prefixed & unlinked labels do not draw contact icons
+  // Prefixed linked items draw 1 icon each; unlinked bare labels draw 0
   const prefixedResume = `Priya Nair
 Portfolio: priyanair.studio | LinkedIn: linkedin.com/in/priya | GitHub: github.com/priya | Website
 
@@ -686,7 +690,94 @@ Engineer — Sample Corp | Jan 2024 - Present
   const prefPdf = await exportProfile(prefParsed.profile, "pdf");
   assert.equal(
     await countLinkVectorIcons(prefPdf.buffer),
-    0,
-    "prefixed and unlinked contact items do not render vector logos",
+    3,
+    "3 prefixed linked contact items render 1 vector logo each; unlinked Website renders none",
   );
+  const prefInspected = await inspect(prefPdf.buffer);
+  for (const [expectedLabel, expectedUri] of [
+    ["priyanair.studio", "https://priyanair.studio"],
+    ["linkedin.com/in/priya", "https://linkedin.com/in/priya"],
+    ["github.com/priya", "https://github.com/priya"],
+  ]) {
+    const found = prefInspected.links.find((l) => l.uri.replace(/\/$/, "") === expectedUri);
+    assert.ok(found, `PDF has clickable link for ${expectedLabel}`);
+    assert.equal(found.label, expectedLabel);
+  }
+});
+
+test("every contact & body link (Portfolio, GitHub, LinkedIn, Email, Phone, Resume) renders icons and valid clickable links across PDF, DOCX, and HTML", async () => {
+  const resume = `Amiya Krishna
++91 9305559247 | amiyakrishna04@gmail.com | Portfolio: www.amiyakrishna.dev | LinkedIn: linkedin.com/in/amiya-krishna | GitHub: github.com/Amiya-Krishna | Resume: https://amiyakrishna.dev/resume
+
+SKILLS
+Languages: Python, TypeScript
+
+EXPERIENCE
+Backend Intern — Acme Corp | Jan 2025 - Jun 2025
+• Built Node.js REST APIs.
+`;
+  const parsed = parseResume(resume);
+  const [pdfOut, docxOut, htmlOut] = await Promise.all([
+    exportProfile(parsed.profile, "pdf"),
+    exportProfile(parsed.profile, "docx"),
+    exportProfile(parsed.profile, "html"),
+  ]);
+
+  // PDF: all 6 links clickable individually
+  const pdfRes = await inspect(pdfOut.buffer);
+  const expected = [
+    ["+91 9305559247", "tel:+919305559247"],
+    ["amiyakrishna04@gmail.com", "mailto:amiyakrishna04@gmail.com"],
+    ["www.amiyakrishna.dev", "https://www.amiyakrishna.dev"],
+    ["linkedin.com/in/amiya-krishna", "https://linkedin.com/in/amiya-krishna"],
+    ["github.com/Amiya-Krishna", "https://github.com/Amiya-Krishna"],
+    ["https://amiyakrishna.dev/resume", "https://amiyakrishna.dev/resume"],
+  ];
+  assert.equal(pdfRes.links.length, expected.length);
+  for (const [label, uri] of expected) {
+    assert.ok(pdfRes.links.some((l) => l.label === label && l.uri.replace(/\/$/, "") === uri), `PDF missing ${label} -> ${uri}`);
+  }
+
+  // HTML: SVG icon per contact item, no nested anchors, valid href & external attributes
+  const html = htmlOut.buffer.toString("utf8");
+  const contactHtml = html.match(/<p class="contact">([\s\S]*?)<\/p>/)?.[1] || "";
+  assert.equal((contactHtml.match(/<svg\b/g) || []).length, 6, "HTML renders exactly 6 contact SVG icons (no duplicates)");
+  assert.ok(contactHtml.includes(ICONS.website.d), "HTML includes portfolio globe icon SVG");
+  assert.ok(contactHtml.includes(ICONS.github.d), "HTML includes GitHub icon SVG");
+  assert.ok(contactHtml.includes(ICONS.linkedin.d), "HTML includes LinkedIn icon SVG");
+  assert.ok(contactHtml.includes(ICONS.email.d), "HTML includes Email icon SVG");
+  assert.ok(contactHtml.includes(ICONS.phone.d), "HTML includes Phone icon SVG");
+  assert.doesNotMatch(html, /<a\b[^>]*>(?:(?!<\/a>)[\s\S])*<a\b/, "no nested <a> tags in HTML");
+
+  for (const [, uri] of expected) {
+    const escaped = uri.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (uri.startsWith("https://")) {
+      assert.match(html, new RegExp(`<a[^>]*href="${escaped}"[^>]*target="_blank"[^>]*rel="noopener noreferrer"`), `HTML external link ${uri} has target=_blank and rel=noopener noreferrer`);
+    } else {
+      assert.match(html, new RegExp(`<a[^>]*href="${escaped}"`), `HTML contact link ${uri} present`);
+      assert.doesNotMatch(html, new RegExp(`<a[^>]*href="${escaped}"[^>]*target="_blank"`), `mailto/tel link ${uri} does not force target=_blank`);
+    }
+  }
+
+  // Space-separated contact line (without "|") parses all links and icons individually
+  const spaceLine = `Riya Sen
+riya@example.com github.com/riya-s linkedin.com/in/riya-s www.riyasen.dev
+
+SKILLS
+Python
+
+EXPERIENCE
+Dev — Co | 2025
+• Built APIs.
+`;
+  const spaceParsed = parseResume(spaceLine);
+  assert.equal(spaceParsed.profile.personalInfo.contactItems.length, 4);
+  const spacePdf = await inspect((await exportProfile(spaceParsed.profile, "pdf")).buffer);
+  assert.equal(spacePdf.links.length, 4);
+  for (const uri of ["mailto:riya@example.com", "https://github.com/riya-s", "https://linkedin.com/in/riya-s", "https://www.riyasen.dev"]) {
+    assert.ok(spacePdf.links.some((l) => l.uri.replace(/\/$/, "") === uri), `space-separated PDF missing ${uri}`);
+  }
+  const spaceHtml = (await exportProfile(spaceParsed.profile, "html")).buffer.toString("utf8");
+  assert.equal((spaceHtml.match(/<svg\b/g) || []).length, 4);
+  assert.ok(docxOut.buffer.length > 500);
 });

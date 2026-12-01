@@ -94,6 +94,8 @@ function sliceItem(it, x1, x2) {
   return it.str.slice(snap(x1), snap(x2));
 }
 
+const ZERO_WIDTH_OR_PUA = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uE000-\uF8FF]/g;
+
 async function extractPdfLinks(buf) {
   let doc = null;
   try {
@@ -107,8 +109,10 @@ async function extractPdfLinks(buf) {
         .filter((item) => item.str && item.transform && item.width >= 0)
         .map((item) => ({ str: item.str, x: item.transform[4], y: item.transform[5], w: item.width }));
       for (const annotation of annotations) {
-        const href = annotation.url || annotation.unsafeUrl;
-        if (!/^(?:https?:\/\/|mailto:|tel:)/i.test(href || "") || !Array.isArray(annotation.rect)) continue;
+        if (annotation.subtype && annotation.subtype !== "Link") continue;
+        const rawHref = String(annotation.url || annotation.unsafeUrl || "").trim();
+        const href = normalizeHref(rawHref) || (isSafeHref(rawHref) ? rawHref : null);
+        if (!href || !Array.isArray(annotation.rect)) continue;
         const x1 = Math.min(annotation.rect[0], annotation.rect[2]);
         const x2 = Math.max(annotation.rect[0], annotation.rect[2]);
         const y1 = Math.min(annotation.rect[1], annotation.rect[3]);
@@ -117,9 +121,9 @@ async function extractPdfLinks(buf) {
         // horizontally. Each is sliced to the overlapping part, so one PDF text
         // run holding "GitHub | Live Demo" still yields the right label per link.
         const hits = items
-          .filter((it) => it.y >= y1 - 1 && it.y <= y2 + 1 && it.x < x2 && it.x + it.w > x1)
+          .filter((it) => it.y >= y1 - 1.5 && it.y <= y2 + 1.5 && it.x < x2 && it.x + it.w > x1)
           .sort((a, b) => a.x - b.x);
-        const text = hits.map((it) => sliceItem(it, x1, x2)).join("").replace(/\s+/g, " ").trim();
+        const text = hits.map((it) => sliceItem(it, x1, x2)).join("").replace(ZERO_WIDTH_OR_PUA, "").replace(/\s+/g, " ").trim();
         if (!text) continue;
         // Strip separator bleed ("| Certificate", ": GitHub"); keep leading '/' in handles like '/in/name'.
         const label = text.replace(/^[\s|,:;•·▪●]+|[\s|,:;•·▪●]+$/g, "");
@@ -131,13 +135,15 @@ async function extractPdfLinks(buf) {
           .filter((it) => Math.abs(it.y - anchor.y) <= 2 && it.x < x1)
           .sort((a, b) => a.x - b.x)
           .map((it) => sliceItem(it, -Infinity, x1))
-          .join("");
+          .join("")
+          .replace(ZERO_WIDTH_OR_PUA, "");
         const occurrence = locateLabel(leftText, label).length;
         const context = items
           .filter((it) => Math.abs(it.y - anchor.y) <= 2)
           .sort((a, b) => a.x - b.x)
           .map((it) => it.str)
           .join("")
+          .replace(ZERO_WIDTH_OR_PUA, "")
           .replace(/\s+/g, " ")
           .trim();
         links.push({ label, text: label, context: context.slice(0, 500), occurrence, href, page: n, rect: annotation.rect.map((v) => Math.round(v * 100) / 100) });
@@ -164,7 +170,10 @@ function decodeEntities(s = "") {
 
 function extractDocxLinks(html) {
   try {
-    const normalizedHtml = String(html || "").replace(/<\/td>/gi, " | ").replace(/<\/tr>/gi, "</p>");
+    const normalizedHtml = String(html || "")
+      .replace(/<t[dh]\b[^>]*>((?:(?!<\/?(?:p|li|h[1-6]|t[dh])\b)[\s\S])*?)<\/t[dh]>/gi, "<p>$1 | </p>")
+      .replace(/<\/t[dh]>/gi, " | ")
+      .replace(/<\/tr>/gi, "</p>");
     const links = [];
     const blockRe = /<(?:p|li|h[1-6])\b[^>]*>([\s\S]*?)<\/(?:p|li|h[1-6])>/gi;
     let blockMatch;

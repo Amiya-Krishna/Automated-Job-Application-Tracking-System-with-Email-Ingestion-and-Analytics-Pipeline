@@ -438,3 +438,23 @@ test("repo contract: delete/activate are scoped to the owner even if the service
   assert.equal(await app.repo.setActiveResume(2, r.id), null);
   assert.ok(await app.repo.findResumeById(1, r.id));
 });
+
+test("re-uploading a file matching a deleted profile-text tombstone restores rawText and upload metadata", async (t) => {
+  const app = await setup();
+  t.after(app.close);
+  const profileRes = (await list(app, app.A)).resumes.find((r) => r.sourceType === "profile_text");
+  await app.call("DELETE", `/resumes/${profileRes.id}`, { token: app.A });
+
+  const uploaded = await upload(app, app.A, fx.STUDENT_RESUME, "aarav.pdf", "pdf");
+  assert.equal(uploaded.status, 201);
+  assert.equal(uploaded.data.resume.sourceType, "upload");
+  assert.equal(uploaded.data.resume.hasFile, true);
+  const row = await app.repo.findResumeById(1, uploaded.data.resume.id);
+  assert.ok(row.rawText.includes("Aarav Sharma"), "restored rawText is non-empty");
+  const tailored = await app.call("POST", "/tailor?wait=true", {
+    token: app.A,
+    body: { job: { trackedJobId: app.job.id }, resumeId: uploaded.data.resume.id },
+  });
+  assert.equal(tailored.status, 200);
+  assert.equal(tailored.data.status, "succeeded");
+});

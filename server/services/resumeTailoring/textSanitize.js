@@ -8,6 +8,8 @@ const ZERO_WIDTH_AND_BIDI = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u20
 const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 // Private-use glyphs that PDF/Word bullet fonts (Symbol, Wingdings) extract as.
 const PUA_BULLETS = /[\uF0A7\uF0B7\uF076\uF0D8\uF0FC\uF0A8\uF06E\uF0E0]/g;
+// Remaining Private Use Area glyphs (e.g. icon fonts in PDF headers) that carry no ATS text.
+const PUA_OTHER = /[\uE000-\uF8FF]/g;
 
 // Patterns are intentionally aimed at text that addresses a model/system,
 // so ordinary job-description prose ("Add value to the team") is not flagged.
@@ -37,6 +39,7 @@ function baseClean(input) {
   t = t.replace(ZERO_WIDTH_AND_BIDI, "");
   t = t.replace(CONTROL_CHARS, "");
   t = t.replace(PUA_BULLETS, "•");
+  t = t.replace(PUA_OTHER, "");
   // pdf-parse page markers, e.g. "-- 1 of 2 --"
   t = t.replace(/^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/gim, "");
   t = t.replace(/[ \t]+/g, " ");

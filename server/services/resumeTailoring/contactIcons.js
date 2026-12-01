@@ -36,8 +36,6 @@ const ICONS = {
   },
 };
 
-const PREFIXED_LABEL_RE = /^\s*(?:linkedin|github|portfolio|website|personal\s+(?:website|site)|blog|gitlab|bitbucket|leetcode|hackerrank|codeforces|kaggle|behance|dribbble|email|phone)\s*:/i;
-
 const NON_WEBSITE_HOSTS = new Set([
   "gitlab.com",
   "bitbucket.org",
@@ -65,18 +63,29 @@ function matchesHost(host, domain) {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-/** Which icon (if any) a contact item gets. Decided from its type/text/href and resolved link. */
+/** Which icon (if any) a contact item gets. Decided from its type and resolved link(s). */
 function iconTypeFor(item, linkInfo = null) {
-  const text = String(item?.text || "");
-  if (PREFIXED_LABEL_RE.test(text)) return null;
-
   const info = linkInfo || resolveContactLinks(item);
-  if (item?.type === "email" || /^mailto:/i.test(item?.href || "") || /^mailto:/i.test(info?.href || "")) return "email";
-  if (item?.type === "phone" || /^tel:/i.test(item?.href || "") || /^tel:/i.test(info?.href || "")) return "phone";
+  const resolvedHref =
+    info?.mode === "whole"
+      ? info.href
+      : info?.mode === "spans"
+        ? info.spans?.[0]?.href || null
+        : null;
 
-  if (info?.mode !== "whole" || !info?.href) return null;
+  if (item?.type === "phone" || /^tel:/i.test(item?.href || "") || /^tel:/i.test(resolvedHref || "")) {
+    return "phone";
+  }
+  if (
+    item?.type === "email" ||
+    /^mailto:/i.test(item?.href || "") ||
+    /^mailto:/i.test(resolvedHref || "")
+  ) {
+    return "email";
+  }
+  if (!resolvedHref) return null;
 
-  const host = hostOf(info.href);
+  const host = hostOf(resolvedHref);
   if (!host) return null;
   if (matchesHost(host, "linkedin.com")) return "linkedin";
   if (matchesHost(host, "github.com")) return "github";
@@ -96,4 +105,11 @@ function drawContactIcon(doc, type, x, y, size, color) {
   doc.restore();
 }
 
-module.exports = { ICONS, iconTypeFor, drawContactIcon };
+/** Renders inline SVG artwork for HTML exports using the same shared vector paths. */
+function svgContactIcon(type, { className = "contact-icon" } = {}) {
+  const icon = ICONS[type];
+  if (!icon) return "";
+  return `<svg class="${className}" viewBox="0 0 ${VIEWBOX} ${VIEWBOX}" width="12" height="12" fill="currentColor" aria-hidden="true" focusable="false"><path fill-rule="${icon.rule}" d="${icon.d}"/></svg>`;
+}
+
+module.exports = { ICONS, iconTypeFor, drawContactIcon, svgContactIcon };

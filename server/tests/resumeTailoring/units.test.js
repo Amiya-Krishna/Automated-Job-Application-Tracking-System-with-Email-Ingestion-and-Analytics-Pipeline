@@ -6,6 +6,8 @@ const { analyzeJobDescription } = require("../../services/resumeTailoring/jdAnal
 const { matchRequirements, analyzeAts } = require("../../services/resumeTailoring/matcher");
 const { findSkillMentions, relation } = require("../../services/resumeTailoring/skillTaxonomy");
 const { validateRewrite } = require("../../services/resumeTailoring/evidenceValidator");
+const { verifyResult } = require("../../services/resumeTailoring/engine");
+const { applyChanges } = require("../../services/resumeTailoring/profileOps");
 const { toText, toMarkdown, toHtml } = require("../../services/resumeTailoring/resumeRenderer");
 const fx = require("./fixtures");
 const { LONG_TAIL } = require("./helpers");
@@ -190,4 +192,28 @@ test("HTML export escapes hostile resume text", () => {
   const html = toHtml(profile);
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img/);
+});
+
+test("verifyResult blocks rewrites that drop bound hyperlink labels (defence in depth)", () => {
+  const { profile } = parseResume(fx.STUDENT_RESUME);
+  profile.projects[0].bullets[0].text = "Built a full-stack job application tracker with React, Node.js, and Live Demo.";
+  profile.projects[0].bullets[0].links = [{ label: "Live Demo", occurrence: 0, href: "https://demo.example.app" }];
+  const change = {
+    id: "chg_1",
+    op: "rewrite",
+    unitId: profile.projects[0].bullets[0].id,
+    originalText: profile.projects[0].bullets[0].text,
+    proposedText: "Built a full-stack job application tracker with React and Node.js.",
+    status: "accepted",
+  };
+  const next = applyChanges(profile, [{ op: "rewrite", unitId: change.unitId, proposed: change.proposedText }]);
+  const verdict = verifyResult({
+    source: profile,
+    result: next,
+    applied: [change],
+    resumeText: fx.STUDENT_RESUME,
+    forbiddenTerms: [],
+  });
+  assert.equal(verdict.ok, false);
+  assert.ok(verdict.violations.some((v) => v.code === "dropped_link_label"));
 });

@@ -17,7 +17,7 @@ const {
   resolveTextLinkSpans,
   resolveContactLinks,
 } = require("./linkBinding");
-const { iconTypeFor, drawContactIcon } = require("./contactIcons");
+const { iconTypeFor, drawContactIcon, svgContactIcon } = require("./contactIcons");
 
 const BULLET_PREFIX = /^\s*(?:[•●▪◦‣∙·▸►➢➤✓✔■□○*]|[-–—](?=\s)|\d{1,2}[.)](?=\s))\s*/;
 
@@ -116,6 +116,8 @@ function toMarkdown(p) {
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+const anchorAttrs = (href) => (/^https?:\/\//i.test(String(href || "")) ? ' target="_blank" rel="noopener noreferrer"' : "");
+
 function renderHtmlTextWithLinks(text, links) {
   const str = String(text || "");
   const spans = resolveTextLinkSpans(str, links);
@@ -124,7 +126,7 @@ function renderHtmlTextWithLinks(text, links) {
   let pos = 0;
   for (const sp of spans) {
     if (sp.start > pos) out += esc(str.slice(pos, sp.start));
-    out += `<a href="${esc(sp.href)}">${esc(sp.displayText)}</a>`;
+    out += `<a href="${esc(sp.href)}"${anchorAttrs(sp.href)}>${esc(sp.displayText)}</a>`;
     pos = sp.end;
   }
   if (pos < str.length) out += esc(str.slice(pos));
@@ -135,14 +137,21 @@ function renderHtmlContact(b, phoneEnabled) {
   const items = b.items || String(b.text).split(" | ").map((text) => ({ text, type: "text" }));
   return items.map((item) => {
     const resolved = resolveContactLinks(item, { phoneEnabled });
+    const icon = iconTypeFor(item, resolved);
+    const isLinked = resolved.mode === "whole" || (resolved.mode === "spans" && resolved.spans?.length > 0);
+    const svg = icon
+      ? svgContactIcon(icon, {
+          className: resolved.mode === "spans" && isLinked ? "contact-icon contact-icon--linked" : "contact-icon",
+        })
+      : "";
     if (resolved.mode === "whole") {
-      return `<a href="${esc(resolved.href)}">${esc(item.text)}</a>`;
+      return `<span class="contact-item"><a class="contact-link" href="${esc(resolved.href)}"${anchorAttrs(resolved.href)}>${svg}<span>${esc(item.text)}</span></a></span>`;
     }
     if (resolved.mode === "spans") {
-      return renderHtmlTextWithLinks(item.text, resolved.spans);
+      return `<span class="contact-item">${svg}<span>${renderHtmlTextWithLinks(item.text, resolved.spans)}</span></span>`;
     }
-    return esc(item.text);
-  }).join(" | ");
+    return `<span class="contact-item">${svg}<span>${esc(item.text)}</span></span>`;
+  }).join('<span class="contact-sep" aria-hidden="true">|</span>');
 }
 
 function toHtml(profile, { title, phoneLinks } = {}) {
@@ -180,7 +189,12 @@ function toHtml(profile, { title, phoneLinks } = {}) {
 body{font-family:${RESUME_FORMAT_CONFIG.fonts.html};font-size:10pt;line-height:1.35;color:${INK};max-width:780px;margin:28px auto;padding:0 20px}
 h1{font-size:20pt;text-align:center;margin:0 0 3px;color:${INK}}
 .subtitle{text-align:center;color:${SUBTLE};font-size:10.5pt;margin:0 0 3px}
-.contact{text-align:center;color:${MUTED};font-size:9.5pt;margin:0 0 8px}
+.contact{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:3px 0;text-align:center;color:${MUTED};font-size:9.5pt;margin:0 0 8px}
+.contact-item{display:inline-flex;align-items:center;gap:4px;max-width:100%}
+.contact-link{display:inline-flex;align-items:center;gap:4px;max-width:100%;overflow-wrap:anywhere}
+.contact-icon{width:.9em;height:.9em;flex:0 0 auto;display:inline-block}
+.contact-icon--linked{color:${LINK_COLOR}}
+.contact-sep{margin:0 6px;color:${MUTED}}
 h2{font-size:11.5pt;color:${ACCENT};border-bottom:1px solid ${ACCENT};margin:12px 0 5px;padding-bottom:2px;text-transform:uppercase;letter-spacing:.3px}
 p{margin:2px 0}
 .entry{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:6px}
@@ -190,6 +204,7 @@ ul{margin:2px 0 5px 18px;padding:0}
 li{margin:1.5px 0;text-align:justify}
 a{color:${LINK_COLOR};font-weight:400;text-decoration:none}
 a:hover{text-decoration:underline}
+@media (max-width:600px){body{padding:0 14px}.entry{flex-wrap:wrap;gap:2px 8px}}
 @media print{body{margin:0;max-width:none}}
 </style></head><body>
 ${html}</body></html>
@@ -273,12 +288,43 @@ function renderPdf(p, T, { allowMultiPage = false, phoneEnabled = true } = {}) {
     // Built-in fonts are WinAnsi (Windows-1252). Characters outside it are transliterated
     // (₹ -> "Rs.", arrows, minus signs, zero-width marks, accented Latin letters) and only
     // truly unrepresentable ones become "?", so the file stays valid and readable.
-    const WINANSI = /[\u0009 -~ -ÿ–—‘’‚“”„†‡•…‰‹›€™]/;
-    const MAP = { "₹": "Rs. ", "→": "->", "←": "<-", "↔": "<->", "−": "-", "‐": "-", "‑": "-", "‒": "-", "≥": ">=", "≤": "<=", "≈": "~", "●": "•", "▪": "•", "◦": "•", "■": "•", "▶": ">", "★": "*", "✓": "v", "✔": "v", "​": "", "‌": "", "‍": "", "﻿": "", " ": " ", " ": " ", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ı": "i" };
+    const WINANSI = /[\u0009\u0020-\u007E\u00A0-\u00FF\u2013\u2014\u2018\u2019\u201A\u201C\u201D\u201E\u2020\u2021\u2022\u2026\u2030\u2039\u203A\u20AC\u2122]/;
+    const MAP = {
+      "₹": "Rs. ",
+      "→": "->",
+      "←": "<-",
+      "↔": "<->",
+      "−": "-",
+      "‐": "-",
+      "‑": "-",
+      "‒": "-",
+      "≥": ">=",
+      "≤": "<=",
+      "≈": "~",
+      "●": "•",
+      "▪": "•",
+      "◦": "•",
+      "■": "•",
+      "▶": ">",
+      "★": "*",
+      "✓": "v",
+      "✔": "v",
+      "\u200B": "",
+      "\u200C": "",
+      "\u200D": "",
+      "\uFEFF": "",
+      "\u00A0": " ",
+      "\u202F": " ",
+      "ł": "l",
+      "Ł": "L",
+      "đ": "d",
+      "Đ": "D",
+      "ı": "i",
+    };
     const safe = (s) => Array.from(String(s)).map((ch) => {
       if (WINANSI.test(ch)) return ch;
       if (MAP[ch] !== undefined) return MAP[ch];
-      const base = ch.normalize("NFD").replace(/[̀-ͯ]/g, "");
+      const base = ch.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       return base && WINANSI.test(base) ? base : "?";
     }).join("");
 
@@ -546,9 +592,10 @@ function renderPdf(p, T, { allowMultiPage = false, phoneEnabled = true } = {}) {
               if (i) { font(FONT_REG, size, MUTED); doc.text(SEP, x, startY, { lineBreak: false }); x += sepW; }
               const x0 = x;
               const info = e.linkInfo;
-              const wholeColor = info.mode === "whole" ? LINK_COLOR : MUTED;
+              const hasLink = info.mode === "whole" || (info.mode === "spans" && info.spans?.length > 0);
+              const iconColor = hasLink ? LINK_COLOR : MUTED;
               if (e.icon) {
-                drawContactIcon(doc, e.icon, x, startY + ascent - iconSize + 0.2, iconSize, wholeColor);
+                drawContactIcon(doc, e.icon, x, startY + ascent - iconSize + 0.2, iconSize, iconColor);
                 x += iconSize + iconGap;
               }
               if (info.mode === "whole") {

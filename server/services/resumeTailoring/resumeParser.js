@@ -16,7 +16,7 @@
 
 const { baseClean } = require("./textSanitize");
 const { PARSER_VERSION } = require("./constants");
-const { hasWebUrl } = require("./linkBinding");
+const { hasWebUrl, isWebsiteDomain } = require("./linkBinding");
 
 const HEADING_NAMES = {
   summary: ["summary", "professional summary", "career summary", "profile", "professional profile", "objective", "career objective", "about me", "about"],
@@ -190,7 +190,46 @@ function parseSkills(lines) {
   return groups;
 }
 
-const CONTACT_PLATFORM_SEG_RE = /^(?:portfolio|website|personal\s+(?:website|site)|blog|linkedin|github|gitlab|bitbucket|leetcode|hackerrank|codeforces|kaggle|behance|dribbble)\s*(?::\s*\S+|$)/i;
+const CONTACT_PLATFORM_SEG_RE = /^(?:portfolio|website|personal\s+(?:website|site)|web|site|blog|linkedin|github|gitlab|bitbucket|leetcode|hackerrank|codeforces|kaggle|behance|dribbble|resume|cv)\s*(?::(?:\s*\S.*)?|$)/i;
+const MULTI_PLATFORM_SPLIT_RE = /(?<!\bpersonal)\s+(?=(?:portfolio|website|personal\s+(?:website|site)|blog|linkedin|github|gitlab|bitbucket|leetcode|hackerrank|codeforces|kaggle|behance|dribbble|email|phone|resume|cv)\s*:)/i;
+
+function isContactEntityToken(tok) {
+  const clean = tok.replace(/[),;.!?]+$/, "");
+  return EMAIL_RE.test(clean) || /^https?:\/\//i.test(clean) || isWebsiteDomain(clean);
+}
+
+function splitContactSegment(seg) {
+  // Split comma-separated items only when at least two parts are distinct contact entities
+  // (never split "Lucknow, India" or "Bengaluru, KA").
+  const commaParts = seg.split(/\s*,\s*/).map((s) => s.trim()).filter(Boolean);
+  const baseParts =
+    commaParts.length > 1 && commaParts.filter((p) => EMAIL_RE.test(p) || hasWebUrl(p) || CONTACT_PLATFORM_SEG_RE.test(p) || /\d{7,}/.test(p.replace(/\D/g, ""))).length >= 2
+      ? commaParts
+      : [seg];
+
+  const out = [];
+  for (const part of baseParts) {
+    for (const chunk of part.split(MULTI_PLATFORM_SPLIT_RE).map((s) => s.trim()).filter(Boolean)) {
+      const words = chunk.split(/\s+/);
+      const contactTokenIndices = words.map((w, idx) => (isContactEntityToken(w) ? idx : -1)).filter((idx) => idx >= 0);
+      if (contactTokenIndices.length >= 2 && !/^[a-z\s]+:\s*/i.test(chunk)) {
+        let cur = [];
+        for (const w of words) {
+          if (cur.length && isContactEntityToken(w)) {
+            out.push(cur.join(" "));
+            cur = [w];
+          } else {
+            cur.push(w);
+          }
+        }
+        if (cur.length) out.push(cur.join(" "));
+      } else {
+        out.push(chunk);
+      }
+    }
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------- header
 function parseHeader(lines) {
@@ -206,7 +245,8 @@ function parseHeader(lines) {
 
   nonEmpty.forEach((line, idx) => {
     if (idx === nameIdx) return;
-    const segs = line.split(/\s*[|•·●▪]\s*/).map((s) => s.trim()).filter(Boolean);
+    const rawSegs = line.split(/\s*[|•·●▪]\s*/).map((s) => s.trim()).filter(Boolean);
+    const segs = rawSegs.flatMap(splitContactSegment);
     let anyContact = false;
     const collected = [];
     for (const seg of segs) {

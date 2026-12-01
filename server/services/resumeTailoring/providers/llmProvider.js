@@ -159,7 +159,7 @@ class LlmProvider extends AIProvider {
       headers: { "content-type": "application/json", "x-api-key": this.apiKey, "anthropic-version": "2023-06-01" },
       body: {
         model: this._model,
-        max_tokens: 2048,
+        max_tokens: this.maxOutputTokens || 2048,
         ...(this.omitTemperature ? {} : { temperature: 0 }),
         system: SYSTEM_PROMPT,
         messages: [{ role: "user", content: user }],
@@ -192,12 +192,17 @@ class LlmProvider extends AIProvider {
     };
   }
   _readOpenAI(data) {
+    if (data.error) {
+      throw new ProviderError("Model provider returned an error payload.", { retryable: true, category: "invalid_response" });
+    }
     const choice = data.choices?.[0];
+    if (choice?.finish_reason === "length") {
+      throw new ProviderError("Model output was truncated.", { retryable: true, category: "invalid_response" });
+    }
     let content = choice?.message?.content;
     if (this.lenientJson) {
       // some gateways return content as [{type:"text", text}] parts
       if (Array.isArray(content)) content = content.map((p) => (typeof p === "string" ? p : p && typeof p.text === "string" ? p.text : "")).join("");
-      if (choice?.finish_reason === "length") throw new ProviderError("Model output was truncated.", { retryable: true, category: "invalid_response" });
     }
     if (typeof content !== "string") throw new ProviderError("Model returned no content.", { retryable: true, category: "invalid_response" });
     const u = data.usage || {};

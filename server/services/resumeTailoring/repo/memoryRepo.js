@@ -188,6 +188,7 @@ function createMemoryRepo() {
     },
     async saveParse(resumeId, { parsed, parserVersion, quality, facts }) {
       const r = db.resumes.find((x) => x.id === resumeId);
+      if (!r) return;
       Object.assign(r, {
         parsed: clone(parsed),
         parserVersion,

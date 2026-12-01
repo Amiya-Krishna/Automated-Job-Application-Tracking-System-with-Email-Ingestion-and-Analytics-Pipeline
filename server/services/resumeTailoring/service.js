@@ -287,6 +287,8 @@ function createResumeTailoringService({
     const hash = sha256(text);
     const fileMeta = {
       sourceType: "upload",
+      label: "Original",
+      rawText: text,
       fileName: String(fileName).slice(0, 255),
       mimeType:
         mimeType ||
@@ -297,12 +299,12 @@ function createResumeTailoringService({
     };
     let row = await repo.findResumeByHash(userId, hash);
     if (row) {
-      if (!row.hasFile) row = await repo.attachFile(userId, row.id, fileMeta);
+      if (!row.hasFile || row.sourceType === "profile_text_deleted") {
+        row = await repo.attachFile(userId, row.id, fileMeta);
+      }
     } else {
       row = await createResumeRow(userId, {
         ...fileMeta,
-        label: "Original",
-        rawText: text,
         textHash: hash,
       });
     }
@@ -560,10 +562,10 @@ function createResumeTailoringService({
     };
   }
 
-  async function analyzeCore(userId, { job, resumeId }) {
-    const resumeCtx = await resolveOriginalResume(userId, resumeId);
-    const resolved = await resolveJobInput(userId, job);
-    const jdCtx = await analyzeJobAndStore(userId, resolved);
+  async function analyzeCore(userId, { job, resumeId, preResolved } = {}) {
+    const resumeCtx = preResolved?.resumeCtx || (await resolveOriginalResume(userId, resumeId));
+    const resolved = preResolved?.resolved || (await resolveJobInput(userId, job));
+    const jdCtx = preResolved?.jdCtx || (await analyzeJobAndStore(userId, resolved));
 
     const cached = await repo.findAnalysis(
       resumeCtx.resume.id,
@@ -825,6 +827,7 @@ function createResumeTailoringService({
       const core = await analyzeCore(userId, {
         job,
         resumeId: resumeCtx.resume.id,
+        preResolved: { resumeCtx, resolved, jdCtx },
       });
 
       if (!regenerate) {
@@ -960,7 +963,7 @@ function createResumeTailoringService({
           },
           unsupportedClaims: t.unsupportedClaims,
           recommendations: t.recommendations,
-          warnings: [...t.warnings, ...jdCtx.res.warnings],
+          warnings: [...new Set([...t.warnings, ...jdCtx.res.warnings])],
           aiProvider: t.aiServedBy
             ? t.aiServedBy.name
             : provider.usesLLM
@@ -1003,9 +1006,7 @@ function createResumeTailoringService({
 
   async function startTailoring(userId, input, { wait = false } = {}) {
     // cheap pre-flight so obvious problems fail immediately, not inside a session
-    await resolveOriginalResume(userId, input.resumeId).catch((e) => {
-      throw e;
-    });
+    await resolveOriginalResume(userId, input.resumeId);
     await resolveJobInput(userId, input.job);
 
     const running = await repo.findRunningSession(userId);
@@ -1076,7 +1077,20 @@ function createResumeTailoringService({
 
   // ------------------------------------------------- review / approval
   function baseOf(v) {
+    if (!v?.snapshot?.baseProfile) {
+      throw new HttpError(500, "corrupt_version", "Saved version snapshot is incomplete.");
+    }
     return v.snapshot.baseProfile;
+  }
+
+  function hydrateChanges(v, statusByKey) {
+    return (v.changes || []).map((c) => ({
+      ...c,
+      id: c.changeKey,
+      status: statusByKey ? statusByKey[c.changeKey] : c.status,
+      before: c.before ?? c.beforeIds,
+      after: c.after ?? c.afterIds,
+    }));
   }
 
   function decisionsToStatuses(v, { action, decisions = {} }) {
@@ -1103,13 +1117,6 @@ function createResumeTailoringService({
     );
   }
 
-  const toChangeObjs = (v, statusByKey) =>
-    v.changes.map((c) => ({
-      ...c,
-      id: c.changeKey,
-      status: statusByKey ? statusByKey[c.changeKey] : c.status,
-    }));
-
   async function previewVersion(userId, id, decisions = {}) {
     const v = await repo.findVersion(userId, id);
     if (!v)
@@ -1127,11 +1134,7 @@ function createResumeTailoringService({
     const merged = Object.fromEntries(
       v.changes.map((c) => [c.changeKey, decisions[c.changeKey] || c.status]),
     );
-    const changes = toChangeObjs(v, merged).map((c) => ({
-      ...c,
-      before: c.before ?? c.beforeIds,
-      after: c.after ?? c.afterIds,
-    }));
+    const changes = hydrateChanges(v, merged);
     const { profile, applied } = resolveProfile(baseOf(v), changes, {
       include: [CHANGE_STATUS.PENDING, CHANGE_STATUS.ACCEPTED],
     });
@@ -1172,11 +1175,7 @@ function createResumeTailoringService({
       );
 
     const statusByKey = decisionsToStatuses(v, { action, decisions });
-    const changes = toChangeObjs(v, statusByKey).map((c) => ({
-      ...c,
-      before: c.beforeIds ?? c.before,
-      after: c.afterIds ?? c.after,
-    }));
+    const changes = hydrateChanges(v, statusByKey);
     const { profile, applied } = resolveProfile(baseOf(v), changes, {
       include: [CHANGE_STATUS.ACCEPTED],
     });
@@ -1235,7 +1234,8 @@ function createResumeTailoringService({
           "Review and approve the changes before exporting.",
         );
       profile = v.profile;
-      name = `${v.snapshot.baseProfile.personalInfo?.name || "resume"}_${v.targetCompany}_${v.targetTitle}`;
+      const baseName = v.snapshot?.baseProfile?.personalInfo?.name || v.profile?.personalInfo?.name || "resume";
+      name = `${baseName}_${v.targetCompany}_${v.targetTitle}`;
     }
     let out;
     try {

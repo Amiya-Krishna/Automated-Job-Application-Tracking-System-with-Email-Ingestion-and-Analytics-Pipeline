@@ -250,8 +250,10 @@ function createPrismaRepo(prismaArg) {
     },
     // OWNERSHIP: only a global job or one of THIS user's own private jobs (else null -> 404).
     async getEngineJob(id, userId) {
+      const numId = Number(id);
+      if (!Number.isInteger(numId) || numId <= 0) return null;
       const j = await prisma.jobs.findFirst({
-        where: { id: BigInt(id), OR: [{ owner_user_id: null }, { owner_user_id: userId }] },
+        where: { id: BigInt(numId), OR: [{ owner_user_id: null }, { owner_user_id: userId }] },
         include: { companies: { select: { name: true } } },
       });
       return (
