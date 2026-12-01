@@ -89,13 +89,15 @@ async function inspect(buffer) {
     const hit = items.filter((i) => i.y >= y1 - 1 && i.y <= y2 + 1 && i.x < x2 && i.x + i.w > x1).sort((p, q) => p.x - q.x);
     return { uri: a.url || a.unsafeUrl, x1, y1, x2, y2, hit, label: hit.map((h) => h.str).join("").trim(), baseline: hit[0]?.y };
   });
-  // fill colour of every shown string
+  // fill colour & font of every shown string
   const shown = [];
   let fill = "000000";
+  let fontName = "";
   for (let i = 0; i < ops.fnArray.length; i += 1) {
     const fn = ops.fnArray[i];
     if (fn === pdfjs.OPS.setFillRGBColor) fill = String(ops.argsArray[i][0]).replace("#", "").toLowerCase();
-    if (fn === pdfjs.OPS.showText) shown.push({ fill, text: ops.argsArray[i][0].map((g) => g.unicode || "").join("") });
+    if (fn === pdfjs.OPS.setFont) fontName = String(ops.argsArray[i][0] || "");
+    if (fn === pdfjs.OPS.showText) shown.push({ fill, fontName, text: ops.argsArray[i][0].map((g) => g.unicode || "").join("") });
   }
   const numPages = doc.numPages;
   const view = page.view;
@@ -211,17 +213,22 @@ test("each link has its own tight rectangle; arrow is attached to its own label 
   assert.ok(res.links.every((l) => l.x1 > 40 || /^(?:\+|\d)/.test(l.label)), "annotation at the left page edge");
 });
 
-test("all hyperlinks are blue, nothing else is; PDF is one selectable A4 page", async () => {
+test("all hyperlinks use muted #365F78 at normal font weight, nothing else does; PDF is one selectable A4 page", async () => {
   const r = await uploadAndExport({ reverse: true });
   const res = await inspect(r.buffer);
   assert.equal(res.numPages, 1);
   assert.equal(Math.round(res.view[2]), 595);
   assert.equal(Math.round(res.view[3]), 842);
   const labels = new Set(res.links.map((l) => l.label));
-  const blue = res.shown.filter((s) => s.fill === "0b5cad");
-  assert.ok(blue.length >= res.links.length, "link text is blue");
-  for (const b of blue) assert.ok([...labels].some((l) => l.includes(b.text.trim()) && b.text.trim()), `non-link text is blue: "${b.text}"`);
-  for (const s of res.shown) if (labels.has(s.text.trim())) assert.equal(s.fill, "0b5cad", `link "${s.text}" is not blue`);
+  const linkShown = res.shown.filter((s) => s.fill === "365f78");
+  assert.ok(linkShown.length >= res.links.length, "link text uses muted #365F78");
+  // Heading font is bold; link text uses the regular (non-bold) body font
+  const headingFont = res.shown.find((s) => s.text.includes("PROJECTS"))?.fontName;
+  for (const b of linkShown) {
+    assert.ok([...labels].some((l) => l.includes(b.text.trim()) && b.text.trim()), `non-link text uses link colour: "${b.text}"`);
+    if (headingFont) assert.notEqual(b.fontName, headingFont, `link "${b.text}" should use normal font weight, not bold`);
+  }
+  for (const s of res.shown) if (labels.has(s.text.trim())) assert.equal(s.fill, "365f78", `link "${s.text}" is not muted #365F78`);
   const { PDFParse } = require("pdf-parse");
   const p = new PDFParse({ data: new Uint8Array(r.buffer) });
   const text = (await p.getText()).text;

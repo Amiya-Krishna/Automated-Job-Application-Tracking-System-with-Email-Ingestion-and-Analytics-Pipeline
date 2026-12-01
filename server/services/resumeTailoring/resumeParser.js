@@ -43,7 +43,7 @@ const DATE_RANGE_RE = new RegExp(`(?:${MONTH}\\.?\\s+)?(?:19|20)\\d{2}\\s*(?:[-â
 const SINGLE_DATE_TAIL_RE = new RegExp(`(?:^|[\\s|,\\u2013\\u2014-])(?:(?:expected\\s+)?${MONTH}\\.?\\s+(?:19|20)\\d{2}|expected\\s+(?:19|20)\\d{2}|present|current)\\s*$`, "i");
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const PHONE_RE = /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?)?\d{3,5}[\s.-]?\d{3,5}(?!\d)/;
-const URL_RE = /(?:https?:\/\/)?(?:www\.)?(?:linkedin\.com\/[^\s|,;]+|github\.com\/[^\s|,;]+|gitlab\.com\/[^\s|,;]+|[a-z0-9-]+\.(?:dev|io|me|app|xyz|vercel\.app|netlify\.app|github\.io)(?:\/[^\s|,;]*)?|https?:\/\/[^\s|,;]+)/i;
+const URL_RE = /(?:https?:\/\/[^\s|,;]+|(?:www\.)?(?:linkedin\.com|github\.com|gitlab\.com|bitbucket\.org|leetcode\.com|hackerrank\.com|codeforces\.com|kaggle\.com|medium\.com|stackoverflow\.com|behance\.net|dribbble\.com)\/[^\s|,;]+|[a-z0-9-]+\.(?:dev|io|me|app|xyz|tech|ai|vercel\.app|netlify\.app|github\.io|pages\.dev)(?:\/[^\s|,;]*)?)/i;
 
 const isBullet = (line) => BULLET_RE.test(line);
 const stripBullet = (line) => line.replace(BULLET_RE, "").trim();
@@ -190,6 +190,8 @@ function parseSkills(lines) {
   return groups;
 }
 
+const CONTACT_PLATFORM_SEG_RE = /^(?:portfolio|website|personal\s+site|blog|linkedin|github|gitlab|bitbucket|leetcode|hackerrank|codeforces|kaggle|behance|dribbble)\s*(?::\s*\S+|$)/i;
+
 // ---------------------------------------------------------------- header
 function parseHeader(lines) {
   const personal = { name: null, contactItems: [], otherLines: [] };
@@ -212,6 +214,8 @@ function parseHeader(lines) {
       else if (URL_RE.test(seg)) { collected.push({ type: "link", text: seg }); anyContact = true; }
       else if (PHONE_RE.test(seg) && /\d{7,}/.test(seg.replace(/\D/g, "")) && seg.replace(/\D/g, "").length <= 15 && !/[a-z]{4,}/i.test(seg.replace(/\+?\d[\d\s().-]*/g, ""))) {
         collected.push({ type: "phone", text: seg }); anyContact = true;
+      } else if (CONTACT_PLATFORM_SEG_RE.test(seg)) {
+        collected.push({ type: "link", text: seg }); anyContact = true;
       } else collected.push({ type: "text", text: seg });
     }
     if (anyContact) personal.contactItems.push(...collected);

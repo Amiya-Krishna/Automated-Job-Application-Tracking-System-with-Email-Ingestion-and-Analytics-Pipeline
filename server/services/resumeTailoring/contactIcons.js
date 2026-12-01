@@ -31,9 +31,12 @@ const ICONS = {
 
 /** Which icon (if any) a contact item gets. Decided from its type/text/href only. */
 function iconTypeFor(item) {
-  const hay = `${item?.href || ""} ${item?.text || ""}`;
+  const linkHrefs = Array.isArray(item?.links) ? item.links.map((l) => l?.href || l?.url || "").join(" ") : "";
+  const text = String(item?.text || "");
+  const hay = `${item?.href || ""} ${linkHrefs} ${text}`;
   if (item?.type === "email" || /^mailto:/i.test(item?.href || "")) return "email";
   if (item?.type === "phone" || /^tel:/i.test(item?.href || "")) return "phone";
+  if (/^\s*(?:linkedin|github)\s*:/i.test(text)) return null;
   if (/linkedin\.com/i.test(hay)) return "linkedin";
   if (/github\.com/i.test(hay)) return "github";
   return null;

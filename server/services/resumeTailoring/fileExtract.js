@@ -11,7 +11,7 @@
 const { LIMITS, MSG } = require("./constants");
 const { baseClean } = require("./textSanitize");
 const { stripHtml } = require("../textUtils");
-const { locateLabel } = require("./linkBinding");
+const { locateLabel, isSafeHref, normalizeHref } = require("./linkBinding");
 
 class UploadError extends Error {
   constructor(message, code = "invalid_file", status = 400) {
@@ -95,9 +95,10 @@ function sliceItem(it, x1, x2) {
 }
 
 async function extractPdfLinks(buf) {
+  let doc = null;
   try {
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-    const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), verbosity: 0 }).promise;
+    doc = await pdfjs.getDocument({ data: new Uint8Array(buf), verbosity: 0 }).promise;
     const links = [];
     for (let n = 1; n <= doc.numPages; n += 1) {
       const page = await doc.getPage(n);
@@ -120,8 +121,8 @@ async function extractPdfLinks(buf) {
           .sort((a, b) => a.x - b.x);
         const text = hits.map((it) => sliceItem(it, x1, x2)).join("").replace(/\s+/g, " ").trim();
         if (!text) continue;
-        // Strip separator bleed ("| Certificate"); the visible text IS the label.
-        const label = text.replace(/^[\s|]+|[\s|]+$/g, "");
+        // Strip separator bleed ("| Certificate", ": GitHub"); keep leading '/' in handles like '/in/name'.
+        const label = text.replace(/^[\s|,:;•·▪●]+|[\s|,:;•·▪●]+$/g, "");
         if (!label) continue;
         const anchor = hits[0];
         // How many copies of this label sit to the LEFT of the link on its own
@@ -142,11 +143,50 @@ async function extractPdfLinks(buf) {
         links.push({ label, text: label, context: context.slice(0, 500), occurrence, href, page: n, rect: annotation.rect.map((v) => Math.round(v * 100) / 100) });
       }
     }
-    await doc.destroy();
     return links;
   } catch {
     // Links are an enhancement; never make a valid text-based resume upload
     // fail merely because a malformed annotation cannot be inspected.
+    return [];
+  } finally {
+    await doc?.destroy?.().catch(() => {});
+  }
+}
+
+function decodeEntities(s = "") {
+  return String(s)
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+}
+
+function extractDocxLinks(html) {
+  try {
+    const normalizedHtml = String(html || "").replace(/<\/td>/gi, " | ").replace(/<\/tr>/gi, "</p>");
+    const links = [];
+    const blockRe = /<(?:p|li|h[1-6])\b[^>]*>([\s\S]*?)<\/(?:p|li|h[1-6])>/gi;
+    let blockMatch;
+    while ((blockMatch = blockRe.exec(normalizedHtml))) {
+      const blockHtml = blockMatch[1];
+      if (!/<a\b/i.test(blockHtml)) continue;
+      const context = baseClean(stripHtml(blockHtml)).replace(/\n+/g, " ").trim();
+      const anchorRe = /<a\b[^>]*href=(["'])([\s\S]*?)\1[^>]*>([\s\S]*?)<\/a>/gi;
+      let aMatch;
+      while ((aMatch = anchorRe.exec(blockHtml))) {
+        const rawHref = decodeEntities(aMatch[2]).trim();
+        const href = normalizeHref(rawHref) || (isSafeHref(rawHref) ? rawHref : null);
+        if (!href) continue;
+        const label = baseClean(stripHtml(decodeEntities(aMatch[3]))).replace(/^[\s|]+|[\s|]+$/g, "").trim();
+        if (!label) continue;
+        const beforeText = baseClean(stripHtml(blockHtml.slice(0, aMatch.index)));
+        const occurrence = locateLabel(beforeText, label).length;
+        links.push({ label, text: label, context: context.slice(0, 500), occurrence, href, page: 1 });
+      }
+    }
+    return links;
+  } catch {
     return [];
   }
 }
@@ -155,9 +195,11 @@ async function extractDocx(buf) {
   inspectZip(buf);
   const mammoth = require("mammoth");
   try {
-    // HTML keeps list structure, so bullets survive (raw text drops them).
+    // HTML keeps list structure, so bullets survive (raw text drops them), and preserves <a href> hyperlinks.
     const { value } = await mammoth.convertToHtml({ buffer: buf });
-    return stripHtml(value.replace(/<\/td>/gi, " | ").replace(/<\/tr>/gi, "</p>"));
+    const text = stripHtml(value.replace(/<\/td>/gi, " | ").replace(/<\/tr>/gi, "</p>"));
+    const links = extractDocxLinks(value);
+    return { text, links };
   } catch {
     throw new UploadError(MSG.PARSE_FAILED, "parse_failed", 422);
   }
@@ -189,7 +231,7 @@ async function extractResumeText(buffer, { fileName = "" } = {}) {
     throw new UploadError("Only PDF and DOCX resumes are supported.", "unsupported_type", 415);
   }
 
-  const raw = format === "pdf" ? await extractPdf(buffer) : { text: await extractDocx(buffer), links: [] };
+  const raw = format === "pdf" ? await extractPdf(buffer) : await extractDocx(buffer);
   const text = baseClean(raw.text);
   if (text.length < LIMITS.MIN_RESUME_CHARS) {
     throw new UploadError(`${MSG.PARSE_FAILED} If your resume is a scanned image, upload a text-based PDF or paste the text instead.`, "parse_failed", 422);

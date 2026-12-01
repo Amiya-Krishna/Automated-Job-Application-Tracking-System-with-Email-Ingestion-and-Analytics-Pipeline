@@ -35,18 +35,19 @@ HARD RULES (a violation makes the proposal be discarded):
 2. Never mention any term in "forbiddenTerms". The person does not have those.
 3. You may use a term from "jdTerms" only if it is listed in that unit's "verifiedTerms" (it is already supported by the unit).
 4. Do not upgrade the level of any skill or the scope of any task (no "expert", "led", "designed", "scalable", "production-grade", "improved", "reduced", etc. unless the original says so).
-5. Keep each proposal to a single line, about the same length as the original. Keep the person's meaning.
+5. Keep each proposal to a single line. If a unit is wordy or repetitive, condense filler wording into concise technical phrasing while preserving all facts, architecture, technologies, and metrics; otherwise keep about the same length and meaning.
 6. If you cannot improve a unit without breaking a rule, OMIT it. Returning nothing is correct and preferred over any risk.
 Respond only via the structured output.`;
 
 // For providers without forced tool-calling, the required shape is stated in the prompt.
 const JSON_SHAPE_HINT = `Return a JSON object of the form {"rewrites":[{"unitId":"...","proposed":"..."}]} and nothing else.`;
 
-function buildUserPayload({ units, forbiddenTerms, conservative, feedback }) {
+function buildUserPayload({ units, forbiddenTerms, conservative, feedback, condenseUnitIds }) {
   return JSON.stringify({
     conservative: Boolean(conservative),
     forbiddenTerms,
     ...(feedback && feedback.length ? { rejectedBefore: feedback } : {}),
+    ...(condenseUnitIds && condenseUnitIds.length ? { condenseUnitIds } : {}),
     units: units.map((u) => ({
       unitId: u.id,
       kind: u.kind,

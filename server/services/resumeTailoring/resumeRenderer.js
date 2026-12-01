@@ -1,5 +1,5 @@
 // Renders a ResumeProfile to plain text / Markdown / HTML / DOCX / PDF.
-// Layout is deliberately a simple single column with standard headings and
+// Layout is deliberately a clean single column with standard headings and
 // real bullets: that is what ATS parsers read best. Rendering only ever
 // prints what is in the profile; it has no way to add content.
 
@@ -11,10 +11,30 @@ const EXPORT_FORMATS = {
   pdf: { mime: "application/pdf", ext: "pdf" },
 };
 
-const { locateLabel, ensureLinksBound } = require("./linkBinding");
+const { RESUME_FORMAT_CONFIG } = require("./constants");
+const {
+  ensureLinksBound,
+  resolveTextLinkSpans,
+  resolveContactLinks,
+} = require("./linkBinding");
 const { iconTypeFor, drawContactIcon } = require("./contactIcons");
 
 const BULLET_PREFIX = /^\s*(?:[•●▪◦‣∙·▸►➢➤✓✔■□○*]|[-–—](?=\s)|\d{1,2}[.)](?=\s))\s*/;
+
+const LINK_COLOR = RESUME_FORMAT_CONFIG.linkColor;
+const LINK_COLOR_HEX = RESUME_FORMAT_CONFIG.linkColorHex;
+const INK = RESUME_FORMAT_CONFIG.inkColor;
+const SUBTLE = RESUME_FORMAT_CONFIG.subtleColor;
+const MUTED = RESUME_FORMAT_CONFIG.mutedColor;
+const ACCENT = RESUME_FORMAT_CONFIG.accentColor;
+
+function isPhoneLinksEnabled(format, opts = {}) {
+  if (typeof opts.phoneLinks === "boolean") return opts.phoneLinks;
+  const cfg = RESUME_FORMAT_CONFIG.phoneLinks;
+  if (!cfg?.enabled) return false;
+  if (format && typeof cfg[format] === "boolean") return cfg[format];
+  return true;
+}
 
 /** Profile -> ordered list of typed blocks; every exporter walks this. */
 function toBlocks(p) {
@@ -31,30 +51,31 @@ function toBlocks(p) {
   const contact = contactItems.map((c) => c.text).join(" | ");
   if (contact) B.push({ type: "contact", text: contact, items: contactItems });
 
+  const titles = p.sectionTitles || {};
   for (const key of p.sectionOrder || []) {
-    if (key === "summary" && p.summary?.text) { push("heading", p.sectionTitles.summary); push("text", p.summary.text, p.summary.links); }
+    if (key === "summary" && p.summary?.text) { push("heading", titles.summary || "Summary"); push("text", p.summary.text, p.summary.links); }
     else if (key === "education" && p.education?.length) {
-      push("heading", p.sectionTitles.education);
+      push("heading", titles.education || "Education");
       p.education.forEach((e, i) => {
-        e.lines.forEach((l, li) => push(li === 0 ? "entryHeader" : "line", l.text, l.links));
+        (e.lines || []).forEach((l, li) => push(li === 0 ? "entryHeader" : "line", l.text, l.links));
         if (i < p.education.length - 1) B.push({ type: "gap", text: "" });
       });
     } else if ((key === "experience" || key === "projects") && p[key]?.length) {
-      push("heading", p.sectionTitles[key]);
+      push("heading", titles[key] || (key === "experience" ? "Experience" : "Projects"));
       for (const e of p[key]) {
-        e.headerLines.forEach((h, i) => push(i === 0 ? "entryHeader" : "line", h.text, h.links));
-        if (e.tech) push("line", e.tech.text, e.tech.links);
-        e.bullets.forEach((b) => push("bullet", b.text, b.links));
+        (e.headerLines || []).forEach((h, i) => push(i === 0 ? "entryHeader" : "line", h.text, h.links));
+        if (e.tech) push("tech", e.tech.text, e.tech.links);
+        (e.bullets || []).forEach((b) => push("bullet", b.text, b.links));
       }
     } else if (key === "skills" && p.skills?.length) {
-      push("heading", p.sectionTitles.skills);
-      for (const g of p.skills) push("line", `${g.category ? `${g.category}: ` : ""}${g.items.map((i) => i.text).join(", ")}`);
+      push("heading", titles.skills || "Skills");
+      for (const g of p.skills) push("skillLine", `${g.category ? `${g.category}: ` : ""}${(g.items || []).map((i) => i.text).join(", ")}`);
     } else if ((key === "certifications" || key === "achievements") && p[key]?.length) {
-      push("heading", p.sectionTitles[key]);
+      push("heading", titles[key] || (key === "certifications" ? "Certifications" : "Achievements"));
       for (const c of p[key]) push("bullet", c.text, c.links);
     } else {
       const ex = (p.extraSections || []).find((s) => s.id === key);
-      if (ex && ex.lines?.length) {
+      if (ex && ex.lines?.some((l) => String(l?.text || "").trim())) {
         push("heading", ex.title);
         ex.lines.forEach((l) => {
           const t = String(l.text || "").trim();
@@ -95,7 +116,38 @@ function toMarkdown(p) {
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-function toHtml(p, { title } = {}) {
+function renderHtmlTextWithLinks(text, links) {
+  const str = String(text || "");
+  const spans = resolveTextLinkSpans(str, links);
+  if (!spans.length) return esc(str);
+  let out = "";
+  let pos = 0;
+  for (const sp of spans) {
+    if (sp.start > pos) out += esc(str.slice(pos, sp.start));
+    out += `<a href="${esc(sp.href)}">${esc(sp.displayText)}</a>`;
+    pos = sp.end;
+  }
+  if (pos < str.length) out += esc(str.slice(pos));
+  return out;
+}
+
+function renderHtmlContact(b, phoneEnabled) {
+  const items = b.items || String(b.text).split(" | ").map((text) => ({ text, type: "text" }));
+  return items.map((item) => {
+    const resolved = resolveContactLinks(item, { phoneEnabled });
+    if (resolved.mode === "whole") {
+      return `<a href="${esc(resolved.href)}">${esc(item.text)}</a>`;
+    }
+    if (resolved.mode === "spans") {
+      return renderHtmlTextWithLinks(item.text, resolved.spans);
+    }
+    return esc(item.text);
+  }).join(" | ");
+}
+
+function toHtml(profile, { title, phoneLinks } = {}) {
+  const p = ensureLinksBound(profile);
+  const phoneEnabled = isPhoneLinksEnabled("html", { phoneLinks });
   const blocks = toBlocks(p);
   let html = "";
   let inList = false;
@@ -104,48 +156,47 @@ function toHtml(p, { title } = {}) {
     if (b.type !== "bullet") closeList();
     if (b.type === "name") html += `<h1>${esc(b.text)}</h1>\n`;
     else if (b.type === "subtitle") html += `<p class="subtitle"><strong>${esc(b.text)}</strong></p>\n`;
-    else if (b.type === "contact") html += `<p class="contact">${esc(b.text)}</p>\n`;
+    else if (b.type === "contact") html += `<p class="contact">${renderHtmlContact(b, phoneEnabled)}</p>\n`;
     else if (b.type === "heading") html += `<h2>${esc(b.text)}</h2>\n`;
-    else if (b.type === "entryHeader") html += `<p class="entry"><strong>${esc(b.text)}</strong></p>\n`;
-    else if (b.type === "bullet") { if (!inList) { html += "<ul>\n"; inList = true; } html += `<li>${esc(b.text)}</li>\n`; }
-    else if (b.type === "gap") html += "";
-    else html += `<p>${esc(b.text)}</p>\n`;
+    else if (b.type === "entryHeader") {
+      const { left, date } = splitTrailingDate(b.text);
+      if (date) html += `<p class="entry"><strong>${renderHtmlTextWithLinks(left, b.links)}</strong><span class="date">${esc(date)}</span></p>\n`;
+      else html += `<p class="entry"><strong>${renderHtmlTextWithLinks(b.text, b.links)}</strong></p>\n`;
+    } else if (b.type === "tech") html += `<p class="tech">${renderHtmlTextWithLinks(b.text, b.links)}</p>\n`;
+    else if (b.type === "skillLine") {
+      const m = b.text.match(/^([^:]{2,35}):\s+(.+)$/);
+      if (m) html += `<p class="skill"><strong>${esc(m[1])}:</strong> ${esc(m[2])}</p>\n`;
+      else html += `<p class="skill">${esc(b.text)}</p>\n`;
+    } else if (b.type === "bullet") {
+      if (!inList) { html += "<ul>\n"; inList = true; }
+      html += `<li>${renderHtmlTextWithLinks(b.text, b.links)}</li>\n`;
+    } else if (b.type === "gap") html += "";
+    else html += `<p>${renderHtmlTextWithLinks(b.text, b.links)}</p>\n`;
   }
   closeList();
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>${esc(title || p.personalInfo?.name || "Resume")}</title>
 <style>
-body{font-family:Arial,Helvetica,sans-serif;font-size:11pt;line-height:1.35;color:#111;max-width:780px;margin:24px auto;padding:0 16px}
-h1{font-size:20pt;margin:0 0 4px}h2{font-size:12pt;border-bottom:1px solid #999;margin:16px 0 6px;padding-bottom:2px;text-transform:uppercase}
-p{margin:2px 0}.subtitle{color:#1f2937}.contact{color:#333}.entry{margin-top:8px}ul{margin:2px 0 6px 20px;padding:0}li{margin:1px 0}
+body{font-family:${RESUME_FORMAT_CONFIG.fonts.html};font-size:10pt;line-height:1.35;color:${INK};max-width:780px;margin:28px auto;padding:0 20px}
+h1{font-size:20pt;text-align:center;margin:0 0 3px;color:${INK}}
+.subtitle{text-align:center;color:${SUBTLE};font-size:10.5pt;margin:0 0 3px}
+.contact{text-align:center;color:${MUTED};font-size:9.5pt;margin:0 0 8px}
+h2{font-size:11.5pt;color:${ACCENT};border-bottom:1px solid ${ACCENT};margin:12px 0 5px;padding-bottom:2px;text-transform:uppercase;letter-spacing:.3px}
+p{margin:2px 0}
+.entry{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:6px}
+.date{color:${MUTED};font-size:9.5pt;white-space:nowrap}
+.tech{color:${MUTED};font-style:italic;font-size:9.2pt;margin:1px 0 3px}
+ul{margin:2px 0 5px 18px;padding:0}
+li{margin:1.5px 0;text-align:justify}
+a{color:${LINK_COLOR};font-weight:400;text-decoration:none}
+a:hover{text-decoration:underline}
 @media print{body{margin:0;max-width:none}}
 </style></head><body>
 ${html}</body></html>
 `;
 }
 
-async function toDocx(p) {
-  const docx = require("docx");
-  const { Document, Packer, Paragraph, TextRun } = docx;
-  const kids = toBlocks(p).map((b) => {
-    switch (b.type) {
-      case "name": return new Paragraph({ children: [new TextRun({ text: b.text, bold: true, size: 36 })] });
-      case "subtitle": return new Paragraph({ children: [new TextRun({ text: b.text, bold: true })] });
-      case "heading": return new Paragraph({ spacing: { before: 240, after: 60 }, children: [new TextRun({ text: b.text.toUpperCase(), bold: true, size: 24 })] });
-      case "entryHeader": return new Paragraph({ spacing: { before: 100 }, children: [new TextRun({ text: b.text, bold: true })] });
-      case "bullet": return new Paragraph({ text: b.text, bullet: { level: 0 } });
-      case "gap": return new Paragraph({ text: "" });
-      default: return new Paragraph({ children: [new TextRun(b.text)] });
-    }
-  });
-  const doc = new Document({ sections: [{ properties: {}, children: kids }] });
-  return Packer.toBuffer(doc);
-}
-
-// ---- PDF -------------------------------------------------------------------
-// Single-column, ATS-friendly A4 layout using the built-in Helvetica family (real,
-// selectable text; no images, tables or text boxes). Fits strictly on 1 A4 page
-// with 10-14 mm margins and readable typography (>= 9 pt body).
+// ---- Shared Layout & Date Parsing ------------------------------------------
 const MONTH = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\.?";
 const DATE_TAIL = new RegExp(
   `^(.*?)[\\s|,\\u2013\\u2014-]*((?:${MONTH}\\s+)?\\d{4}\\s*(?:[\\u2013\\u2014-]|to)\\s*(?:Present|Current|Now|Ongoing|(?:${MONTH}\\s+)?\\d{4})|(?:Expected\\s+)?${MONTH}\\s+\\d{4}|Expected\\s+(?:19|20)\\d{2}|(?:19|20)\\d{2})\\s*$`,
@@ -162,15 +213,25 @@ function splitTrailingDate(text) {
   return { left: String(text) };
 }
 
-// Progressive single-page layout presets (margins 10.0-12.7 mm, body >= 9.0 pt, headings 10-11 pt, name 16-17.5 pt).
-const PDF_PRESETS = [
-  { mx: 36, my: 34, name: 17.5, subtitle: 10.2, contact: 9.4, heading: 10.8, entry: 10.0, date: 9.4, body: 9.8, sub: 9.3, lead: 1.5, secGap: 9.0, ruleGap: 4.0, entryGap: 5.0, bulletGap: 1.5, indent: 12.0 },
-  { mx: 33, my: 31, name: 17.0, subtitle: 10.0, contact: 9.2, heading: 10.5, entry: 9.7, date: 9.2, body: 9.5, sub: 9.1, lead: 1.1, secGap: 7.5, ruleGap: 3.5, entryGap: 4.0, bulletGap: 1.1, indent: 11.5 },
-  { mx: 31, my: 29.8, name: 16.5, subtitle: 9.8, contact: 9.0, heading: 10.2, entry: 9.5, date: 9.0, body: 9.2, sub: 9.0, lead: 0.8, secGap: 6.0, ruleGap: 3.0, entryGap: 3.0, bulletGap: 0.7, indent: 11.0 },
-  { mx: 29.5, my: 29.0, name: 16.2, subtitle: 9.6, contact: 9.0, heading: 10.1, entry: 9.4, date: 9.0, body: 9.1, sub: 9.0, lead: 0.65, secGap: 5.5, ruleGap: 2.8, entryGap: 2.8, bulletGap: 0.55, indent: 10.5 },
-  { mx: 28.35, my: 28.35, name: 16.0, subtitle: 9.5, contact: 9.0, heading: 10.0, entry: 9.3, date: 9.0, body: 9.0, sub: 9.0, lead: 0.45, secGap: 4.8, ruleGap: 2.4, entryGap: 2.2, bulletGap: 0.4, indent: 10.5 },
+// Progressive layout presets (A4: 595.28 x 841.89 pt).
+// Presets 0..2 reflect ideal Phase 3.1 / 4.2 ATS typography & margins (19–20.5 pt name, 11–11.5 pt headings,
+// 9.5–10 pt body, 0.55–0.60 in margins). Presets 3..5 tighten smoothly for dense 1-page resumes while
+// keeping body >= 9.0 pt and margins >= 10 mm (28.35 pt).
+const LAYOUT_PRESETS = [
+  { mx: 43.2, my: 38.0, name: 20.5, subtitle: 10.5, contact: 9.5, heading: 11.5, entry: 10.5, date: 9.5, body: 10.0, sub: 9.5, lead: 1.8, secGap: 10.0, ruleGap: 4.5, entryGap: 5.5, bulletGap: 2.0, indent: 13.0 },
+  { mx: 40.0, my: 34.0, name: 19.5, subtitle: 10.2, contact: 9.3, heading: 11.2, entry: 10.2, date: 9.3, body: 9.7, sub: 9.2, lead: 1.4, secGap: 8.5, ruleGap: 3.8, entryGap: 4.5, bulletGap: 1.5, indent: 12.0 },
+  { mx: 39.6, my: 32.4, name: 19.0, subtitle: 10.0, contact: 9.1, heading: 11.0, entry: 10.0, date: 9.1, body: 9.5, sub: 9.0, lead: 1.0, secGap: 7.0, ruleGap: 3.2, entryGap: 3.6, bulletGap: 1.0, indent: 11.5 },
+  { mx: 31.0, my: 29.8, name: 18.0, subtitle: 9.8, contact: 9.0, heading: 10.6, entry: 9.7, date: 9.0, body: 9.2, sub: 9.0, lead: 0.7, secGap: 6.0, ruleGap: 2.8, entryGap: 2.8, bulletGap: 0.7, indent: 11.0 },
+  { mx: 28.35, my: 28.35, name: 16.5, subtitle: 9.4, contact: 9.0, heading: 10.2, entry: 9.3, date: 9.0, body: 9.0, sub: 9.0, lead: 0.3, secGap: 4.5, ruleGap: 2.2, entryGap: 2.0, bulletGap: 0.3, indent: 10.5 },
   { mx: 28.35, my: 28.35, name: 16.0, subtitle: 9.2, contact: 9.0, heading: 10.0, entry: 9.1, date: 9.0, body: 9.0, sub: 9.0, lead: 0.15, secGap: 3.6, ruleGap: 2.0, entryGap: 1.6, bulletGap: 0.15, indent: 10.0 },
 ];
+
+// Comfortable 2-page preset when a resume genuinely requires two pages for readability.
+const TWO_PAGE_PRESET = {
+  mx: 40.0, my: 36.0, name: 19.5, subtitle: 10.2, contact: 9.3, heading: 11.2,
+  entry: 10.2, date: 9.3, body: 9.7, sub: 9.2, lead: 1.5, secGap: 9.0,
+  ruleGap: 4.0, entryGap: 5.0, bulletGap: 1.5, indent: 12.0,
+};
 
 const FIXED_PDF_DATE = new Date(0);
 
@@ -183,25 +244,13 @@ class ResumeLayoutError extends Error {
   }
 }
 
-const toUri = (item) => {
-  if (isHref(item?.href)) return item.href; // destination observed in the uploaded file wins
-  const raw = String(item?.href || item?.text || "").trim();
-  if (item?.type === "email" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return `mailto:${raw.replace(/^mailto:/i, "")}`;
-  if (item?.type === "phone" || /^\+?[\d()\s.-]{7,}$/.test(raw)) return `tel:${raw.replace(/^tel:/i, "").replace(/\s/g, "")}`;
-  if (/^https?:\/\//i.test(raw)) return raw;
-  if (/^(?:www\.)?(?:linkedin\.com|github\.com|gitlab\.com)\//i.test(raw)) return `https://${raw}`;
-  return null;
-};
-
-const LINK_BLUE = "#0B5CAD";
-const isHref = (v) => /^(?:https?:\/\/|mailto:|tel:)/i.test(v || "");
-
-function renderPdf(p, T) {
+// ---- PDF Renderer ----------------------------------------------------------
+function renderPdf(p, T, { allowMultiPage = false, phoneEnabled = true } = {}) {
   const PDFDocument = require("pdfkit");
   return new Promise((resolve, reject) => {
     const M = { top: T.my, bottom: T.my, left: T.mx, right: T.mx };
     // bottom: 0 inside PDFKit prevents phantom empty overflow pages caused by trailing lineGap;
-    // actual vertical overflow against `page.height - T.my` is tracked explicitly via `maxBottomY`.
+    // actual vertical flow and page breaks against `page.height - T.my` are managed explicitly.
     const doc = new PDFDocument({
       size: "A4",
       margins: { top: M.top, bottom: 0, left: M.left, right: M.right },
@@ -239,10 +288,25 @@ function renderPdf(p, T) {
     let overflowed = false;
     const track = (yVal) => {
       if (yVal > maxBottomY) maxBottomY = yVal;
-      if (maxBottomY > bottomLimit) overflowed = true;
+      if (!allowMultiPage && maxBottomY > bottomLimit) overflowed = true;
+    };
+    const nextPage = () => {
+      doc.addPage({ size: "A4", margins: { top: M.top, bottom: 0, left: M.left, right: M.right } });
+      doc.x = M.left;
+      doc.y = M.top;
+    };
+    const ensureSpace = (needed) => {
+      if (allowMultiPage && doc.y > M.top + 8 && doc.y + needed > bottomLimit) {
+        nextPage();
+        return true;
+      }
+      return false;
     };
 
-    const INK = "#111827", SUBTLE = "#1F2937", MUTED = "#4B5563", ACCENT = "#1F3A5F";
+    const FONT_REG = RESUME_FORMAT_CONFIG.fonts.pdf;
+    const FONT_BOLD = RESUME_FORMAT_CONFIG.fonts.pdfBold;
+    const FONT_ITAL = RESUME_FORMAT_CONFIG.fonts.pdfItalic;
+
     const font = (f, size, color) => doc.font(f).fontSize(size).fillColor(color);
     const textH = (t, width, opts = {}) => doc.heightOfString(safe(t), { width, ...opts });
     const gap = (pts) => { doc.y += pts; };
@@ -250,30 +314,8 @@ function renderPdf(p, T) {
     const blocks = toBlocks(p);
 
     // ---- inline text with links ------------------------------------------
-    // PDFKit's `continued` text does not report where each chunk landed, which
-    // is why arrows used to end up at the line start. Linked text is therefore
-    // laid out here: words are wrapped by measured width, every piece is drawn
-    // at an explicit x/y, and each link's clickable rectangle is computed from
-    // those same coordinates, so label, arrow and annotation cannot drift apart.
     const ARROW_GAP = 0.13; // fractions of the font size
-    const ARROW_SIZE = 0.56;
-    const resolveSpans = (text, links) => {
-      const spans = [];
-      for (const l of links || []) {
-        if (!isHref(l?.href)) continue;
-        // The destination is chosen by the leaf that owns it; here we only find
-        // where its label sits inside that leaf's own text.
-        const m = locateLabel(text, l.label)[Number.isInteger(l.occurrence) ? l.occurrence : 0];
-        if (m) spans.push({ start: m.start, end: m.end, label: m.text, href: l.href, arrow: true });
-      }
-      // A visible URL already is its own destination.
-      for (const m of String(text).matchAll(/https?:\/\/[^\s|,;]+/ig)) spans.push({ start: m.index, end: m.index + m[0].length, label: m[0], href: m[0], arrow: false });
-      spans.sort((a, b) => a.start - b.start || b.end - a.end);
-      const out = [];
-      let end = -1;
-      for (const sp of spans) { if (sp.start >= end) { out.push(sp); end = sp.end; } }
-      return out;
-    };
+    const ARROW_SIZE = 0.52;
     const toAtoms = (text, spans) => {
       const atoms = [];
       let cur = [];
@@ -285,22 +327,58 @@ function renderPdf(p, T) {
         }
       };
       let pos = 0;
-      for (const sp of spans) { plain(text.slice(pos, sp.start)); cur.push({ text: sp.label, link: sp }); pos = sp.end; }
+      for (const sp of spans) { plain(text.slice(pos, sp.start)); cur.push({ text: sp.displayText, link: sp }); pos = sp.end; }
       plain(text.slice(pos));
       flush();
       return atoms;
     };
     const makeMeasure = (plainFont, size) => {
       const wOf = (str, f) => { doc.font(f).fontSize(size); return doc.widthOfString(safe(str)); };
+      // Links always render at normal font weight (FONT_REG), never excessively bold.
       const piece = (pc) => (pc.link
-        ? wOf(pc.text, "Helvetica-Bold") + (pc.link.arrow ? size * (ARROW_GAP + ARROW_SIZE) : 0)
+        ? wOf(pc.text, FONT_REG) + (pc.link.arrow ? size * (ARROW_GAP + ARROW_SIZE) : 0)
         : wOf(pc.text, plainFont));
       return { piece, atom: (a) => a.reduce((sum, pc) => sum + piece(pc), 0), space: wOf(" ", plainFont) };
     };
+    const splitOversizedPiece = (pc, m, width) => {
+      if (width === Infinity || m.piece(pc) <= width + 0.01) return [pc];
+      // Split long unbroken tokens (such as long URLs with query params/fragments) at natural
+      // separator boundaries first, then by character if a single segment still exceeds width.
+      const parts = pc.text.split(/([/?&#=_-])/).filter(Boolean);
+      const chunks = [];
+      let cur = "";
+      const mkPc = (txt, isLast) => (pc.link
+        ? { text: txt, link: { ...pc.link, arrow: Boolean(pc.link.arrow && isLast) } }
+        : { text: txt });
+      const fits = (txt) => m.piece(mkPc(txt, false)) <= width - 0.5;
+      for (const part of parts) {
+        if (fits(cur + part)) { cur += part; continue; }
+        if (cur) { chunks.push(cur); cur = ""; }
+        if (fits(part)) { cur = part; continue; }
+        for (const ch of Array.from(part)) {
+          if (cur && !fits(cur + ch)) { chunks.push(cur); cur = ch; }
+          else cur += ch;
+        }
+      }
+      if (cur) chunks.push(cur);
+      return chunks.map((txt, i) => mkPc(txt, i === chunks.length - 1));
+    };
+    const expandAtomsToFit = (atoms, m, width) => {
+      if (width === Infinity) return atoms;
+      const out = [];
+      for (const a of atoms) {
+        if (m.atom(a) <= width + 0.01) { out.push(a); continue; }
+        for (const pc of a) {
+          for (const sub of splitOversizedPiece(pc, m, width)) out.push([sub]);
+        }
+      }
+      return out;
+    };
     const layoutLines = (atoms, m, width) => {
+      const fitted = expandAtomsToFit(atoms, m, width);
       const lines = [];
       let line = { atoms: [], w: 0 };
-      for (const a of atoms) {
+      for (const a of fitted) {
         const aw = m.atom(a);
         const add = line.atoms.length ? m.space + aw : aw;
         if (line.atoms.length && line.w + add > width + 0.01) { lines.push(line); line = { atoms: [a], w: aw }; }
@@ -309,22 +387,32 @@ function renderPdf(p, T) {
       if (line.atoms.length) lines.push(line);
       return lines;
     };
-    /** Natural (unwrapped) width of `text` with its links, for fit decisions. */
     const inlineWidth = (text, links, plainFont, size) => {
       const m = makeMeasure(plainFont, size);
-      return layoutLines(toAtoms(text, resolveSpans(text, links)), m, Infinity).reduce((mx, l) => Math.max(mx, l.w), 0);
+      return layoutLines(toAtoms(text, resolveTextLinkSpans(text, links)), m, Infinity).reduce((mx, l) => Math.max(mx, l.w), 0);
+    };
+    const measureLinkedHeight = (text, width, { plainFont, plainSize, lineGap = 0 }, links) => {
+      const spans = resolveTextLinkSpans(text, links);
+      if (!spans.length) {
+        doc.font(plainFont).fontSize(plainSize);
+        return textH(text, width, { lineGap });
+      }
+      const m = makeMeasure(plainFont, plainSize);
+      const lines = layoutLines(toAtoms(text, spans), m, width);
+      doc.font(plainFont).fontSize(plainSize);
+      const lineH = doc.currentLineHeight(true);
+      return lines.length * (lineH + lineGap);
     };
     const drawArrow = (x, baseY, size, color) => {
       const s = size * ARROW_SIZE;
       const x0 = x + 0.3, y0 = baseY - 0.4;
-      doc.save().lineWidth(Math.max(0.7, size * 0.085)).lineCap("round").lineJoin("round").strokeColor(color)
+      doc.save().lineWidth(Math.max(0.65, size * 0.075)).lineCap("round").lineJoin("round").strokeColor(color)
         .moveTo(x0, y0).lineTo(x0 + s - 0.6, y0 - s + 0.6).stroke()
         .moveTo(x0 + s * 0.12, y0 - s + 0.6).lineTo(x0 + s - 0.6, y0 - s + 0.6).lineTo(x0 + s - 0.6, y0 - s * 0.12).stroke()
         .restore();
     };
-    /** Draws text containing links at explicit coordinates; returns the height used. */
     const writeLinkedText = (text, x, y, width, { plainFont, plainSize, plainColor, lineGap = 0, align = "left" }, links) => {
-      const spans = resolveSpans(text, links);
+      const spans = resolveTextLinkSpans(text, links);
       if (!spans.length) {
         font(plainFont, plainSize, plainColor);
         doc.text(safe(text), x, y, { width, lineGap, align });
@@ -335,13 +423,13 @@ function renderPdf(p, T) {
       doc.font(plainFont).fontSize(plainSize);
       const lineH = doc.currentLineHeight(true);
       const boxH = doc.currentLineHeight(false);
-      doc.font("Helvetica-Bold").fontSize(plainSize);
+      doc.font(FONT_REG).fontSize(plainSize);
       const ascent = (doc._font.ascender / 1000) * plainSize;
       lines.forEach((line, li) => {
         const ly = y + li * (lineH + lineGap);
         const extra = align === "justify" && li < lines.length - 1 && line.atoms.length > 1 ? Math.max(0, (width - line.w) / (line.atoms.length - 1)) : 0;
         let cx = x;
-        let run = null; // consecutive plain text is emitted as ONE string so ATS extraction keeps normal spacing
+        let run = null;
         const flushRun = () => {
           if (!run) return;
           font(plainFont, plainSize, plainColor);
@@ -351,21 +439,20 @@ function renderPdf(p, T) {
           run = null;
         };
         line.atoms.forEach((atom, ai) => {
-          if (ai) { // inter-atom space
+          if (ai) {
             if (run) run.text += " "; else cx += m.space + extra;
           }
           for (const pc of atom) {
             if (!pc.link) { if (!run) run = { x: cx, text: "" }; run.text += pc.text; continue; }
             flushRun();
-            font("Helvetica-Bold", plainSize, LINK_BLUE);
+            font(FONT_REG, plainSize, LINK_COLOR);
             const labelW = doc.widthOfString(safe(pc.text));
             doc.text(safe(pc.text), cx, ly, { lineBreak: false });
             let endX = cx + labelW;
             if (pc.link.arrow) {
-              drawArrow(endX + plainSize * ARROW_GAP, ly + ascent, plainSize, LINK_BLUE);
+              drawArrow(endX + plainSize * ARROW_GAP, ly + ascent, plainSize, LINK_COLOR);
               endX += plainSize * (ARROW_GAP + ARROW_SIZE);
             }
-            // One rectangle per link, covering exactly label + its own arrow.
             doc.link(cx, ly, endX - cx, boxH, pc.link.href);
             cx = endX;
           }
@@ -376,40 +463,65 @@ function renderPdf(p, T) {
       doc.y = y + lines.length * (lineH + lineGap);
       return doc.y - y;
     };
+
+    const estimateBlockH = (idx) => {
+      const bk = blocks[idx];
+      if (!bk) return 0;
+      if (bk.type === "heading") {
+        doc.font(FONT_BOLD).fontSize(T.heading);
+        return doc.currentLineHeight(false) + 2.3 + T.ruleGap;
+      }
+      if (bk.type === "entryHeader") {
+        const { left, date } = splitTrailingDate(bk.text);
+        if (date) {
+          doc.font(FONT_REG).fontSize(T.date);
+          const dateW = doc.widthOfString(safe(date)) + 1;
+          if (dateW < W * 0.45) {
+            const leftW = W - dateW - 6;
+            const minReadable = 9.0;
+            const entrySize = inlineWidth(left, bk.links, FONT_BOLD, T.entry) <= leftW ? T.entry : inlineWidth(left, bk.links, FONT_BOLD, minReadable) <= leftW ? minReadable : T.entry;
+            return Math.max(measureLinkedHeight(left, leftW, { plainFont: FONT_BOLD, plainSize: entrySize, lineGap: 0.4 }, bk.links), doc.font(FONT_REG).fontSize(T.date).currentLineHeight(false)) + 1;
+          }
+        }
+        return measureLinkedHeight(bk.text, W, { plainFont: FONT_BOLD, plainSize: T.entry, lineGap: 0.4 }, bk.links) + 1;
+      }
+      if (bk.type === "tech") return measureLinkedHeight(bk.text, W, { plainFont: FONT_ITAL, plainSize: T.sub, lineGap: T.lead }, bk.links) + T.bulletGap;
+      if (bk.type === "bullet") return measureLinkedHeight(bk.text, W - T.indent, { plainFont: FONT_REG, plainSize: T.body, lineGap: T.lead }, bk.links) + T.bulletGap;
+      if (bk.type === "gap") return T.entryGap * 0.5;
+      return measureLinkedHeight(bk.text, W, { plainFont: FONT_REG, plainSize: T.body, lineGap: T.lead }, bk.links) + T.bulletGap;
+    };
+
     let afterEntry = false;
     let hasPrintedHeading = false;
 
-    blocks.forEach((b) => {
+    blocks.forEach((b, idx) => {
       switch (b.type) {
         case "name": {
-          font("Helvetica-Bold", T.name, INK);
+          font(FONT_BOLD, T.name, INK);
           const h = textH(b.text, W, { lineGap: 0 });
           const startY = doc.y;
           doc.text(safe(b.text), M.left, startY, { width: W, align: "center", lineGap: 0 });
           track(startY + h);
-          doc.y = startY + h + 1.5;
+          doc.y = startY + h + 2.0;
           break;
         }
         case "subtitle": {
-          font("Helvetica-Bold", T.subtitle, SUBTLE);
+          font(FONT_BOLD, T.subtitle, SUBTLE);
           const h = textH(b.text, W, { lineGap: 0.5 });
           const startY = doc.y;
           doc.text(safe(b.text), M.left, startY, { width: W, align: "center", lineGap: 0.5 });
           track(startY + h);
-          doc.y = startY + h + 1.5;
+          doc.y = startY + h + 2.0;
           break;
         }
         case "contact": {
-          // Contact text stays real, selectable text. Icons are vector artwork
-          // (contactIcons.js) drawn beside it and never replace it. Each linked
-          // item gets one rectangle covering its icon and its own text.
           const size = T.contact;
           const iconSize = size * 0.86;
           const iconGap = 3;
           const SEP = "  |  ";
           const items = (b.items || String(b.text).split(" | ").map((text) => ({ text, type: "text" })))
-            .map((item) => ({ item, icon: iconTypeFor(item), uri: toUri(item) }));
-          font("Helvetica", size, MUTED);
+            .map((item) => ({ item, icon: iconTypeFor(item), linkInfo: resolveContactLinks(item, { phoneEnabled }) }));
+          font(FONT_REG, size, MUTED);
           const sepW = doc.widthOfString(SEP);
           const widthOf = (e) => (e.icon ? iconSize + iconGap : 0) + doc.widthOfString(safe(e.item.text));
           const lines = [];
@@ -428,30 +540,68 @@ function renderPdf(p, T) {
             const startY = doc.y;
             let x = M.left + Math.max(0, (W - line.w) / 2);
             line.entries.forEach((e, i) => {
-              if (i) { font("Helvetica", size, MUTED); doc.text(SEP, x, startY, { lineBreak: false }); x += sepW; }
+              if (i) { font(FONT_REG, size, MUTED); doc.text(SEP, x, startY, { lineBreak: false }); x += sepW; }
               const x0 = x;
-              const color = e.uri ? LINK_BLUE : MUTED;
+              const info = e.linkInfo;
+              const wholeColor = info.mode === "whole" ? LINK_COLOR : MUTED;
               if (e.icon) {
-                // icon sits on the text baseline and spans roughly cap height
-                drawContactIcon(doc, e.icon, x, startY + ascent - iconSize + 0.2, iconSize, color);
+                drawContactIcon(doc, e.icon, x, startY + ascent - iconSize + 0.2, iconSize, wholeColor);
                 x += iconSize + iconGap;
               }
-              font("Helvetica", size, color);
-              const tw = doc.widthOfString(safe(e.item.text));
-              doc.text(safe(e.item.text), x, startY, { lineBreak: false });
-              x += tw;
-              if (e.uri) doc.link(x0, startY, x - x0, lineH, e.uri);
+              if (info.mode === "whole") {
+                font(FONT_REG, size, LINK_COLOR);
+                const tw = doc.widthOfString(safe(e.item.text));
+                doc.text(safe(e.item.text), x, startY, { lineBreak: false });
+                x += tw;
+                doc.link(x0, startY, x - x0, lineH, info.href);
+              } else if (info.mode === "spans") {
+                const str = String(e.item.text);
+                let pos = 0;
+                for (const sp of info.spans) {
+                  if (sp.start > pos) {
+                    const pre = str.slice(pos, sp.start);
+                    font(FONT_REG, size, MUTED);
+                    doc.text(safe(pre), x, startY, { lineBreak: false });
+                    x += doc.widthOfString(safe(pre));
+                  }
+                  const lx0 = x;
+                  font(FONT_REG, size, LINK_COLOR);
+                  doc.text(safe(sp.displayText), x, startY, { lineBreak: false });
+                  const lw = doc.widthOfString(safe(sp.displayText));
+                  x += lw;
+                  doc.link(lx0, startY, lw, lineH, sp.href);
+                  pos = sp.end;
+                }
+                if (pos < str.length) {
+                  const post = str.slice(pos);
+                  font(FONT_REG, size, MUTED);
+                  doc.text(safe(post), x, startY, { lineBreak: false });
+                  x += doc.widthOfString(safe(post));
+                }
+              } else {
+                font(FONT_REG, size, MUTED);
+                const tw = doc.widthOfString(safe(e.item.text));
+                doc.text(safe(e.item.text), x, startY, { lineBreak: false });
+                x += tw;
+              }
             });
             track(startY + lineH);
-            doc.y = startY + lineH + 1.5;
+            doc.y = startY + lineH + 1.8;
           }
           break;
         }
         case "heading": {
           afterEntry = false;
-          gap(hasPrintedHeading ? T.secGap : Math.max(4, T.secGap * 0.7));
+          const preGap = hasPrintedHeading ? T.secGap : Math.max(4, T.secGap * 0.7);
+          let minBodyNeeded = estimateBlockH(idx) + estimateBlockH(idx + 1);
+          if (blocks[idx + 1]?.type === "entryHeader") {
+            minBodyNeeded += estimateBlockH(idx + 2);
+            if (blocks[idx + 2]?.type === "tech") minBodyNeeded += estimateBlockH(idx + 3);
+          }
+          const broke = ensureSpace(preGap + minBodyNeeded);
+          if (!broke) gap(preGap);
           hasPrintedHeading = true;
-          font("Helvetica-Bold", T.heading, ACCENT);
+          font(FONT_BOLD, T.heading, ACCENT);
           const lineH = doc.currentLineHeight(false);
           const startY = doc.y;
           doc.text(safe(b.text.toUpperCase()), M.left, startY, { width: W, characterSpacing: 0.3, lineGap: 0 });
@@ -462,40 +612,43 @@ function renderPdf(p, T) {
           break;
         }
         case "entryHeader": {
-          if (afterEntry) gap(T.entryGap);
-          else gap(Math.max(0.5, T.entryGap * 0.25));
+          const preGap = afterEntry ? T.entryGap : Math.max(0.5, T.entryGap * 0.25);
+          let entryFollowH = estimateBlockH(idx) + estimateBlockH(idx + 1);
+          if (blocks[idx + 1]?.type === "tech") entryFollowH += estimateBlockH(idx + 2);
+          const broke = ensureSpace(preGap + entryFollowH);
+          if (!broke) gap(preGap);
           afterEntry = true;
-          const { left, date, tail } = splitTrailingDate(b.text);
+          const { left, date } = splitTrailingDate(b.text);
           if (date) {
-            font("Helvetica", T.date, MUTED);
+            font(FONT_REG, T.date, MUTED);
             const dateW = doc.widthOfString(safe(date)) + 1;
             const dateLineH = doc.currentLineHeight(false);
             if (dateW < W * 0.45) {
               const leftW = W - dateW - 6;
-              const measureLeftW = (sz) => inlineWidth(left, b.links, "Helvetica-Bold", sz);
+              const measureLeftW = (sz) => inlineWidth(left, b.links, FONT_BOLD, sz);
               const minReadable = 9.0;
               const entrySize = measureLeftW(T.entry) <= leftW ? T.entry : measureLeftW(minReadable) <= leftW ? minReadable : T.entry;
               const y = doc.y;
-              font("Helvetica-Bold", entrySize, INK);
+              font(FONT_BOLD, entrySize, INK);
               const entryLineH = doc.currentLineHeight(false);
-              writeLinkedText(left, M.left, y, leftW, { plainFont: "Helvetica-Bold", plainSize: entrySize, plainColor: INK, lineGap: 0.4 }, b.links);
+              writeLinkedText(left, M.left, y, leftW, { plainFont: FONT_BOLD, plainSize: entrySize, plainColor: INK, lineGap: 0.4 }, b.links);
               const leftEndY = Math.max(doc.y, y + entryLineH);
               const dateY = y + Math.max(0, (entrySize - T.date) * 0.75);
-              font("Helvetica", T.date, MUTED);
+              font(FONT_REG, T.date, MUTED);
               doc.text(safe(date), M.left + W - dateW, dateY, { lineBreak: false });
               const endY = Math.max(leftEndY, dateY + dateLineH);
               track(endY);
               doc.y = endY;
             } else {
-              font("Helvetica-Bold", T.entry, INK);
+              font(FONT_BOLD, T.entry, INK);
               const y = doc.y;
-              writeLinkedText(b.text, M.left, y, W, { plainFont: "Helvetica-Bold", plainSize: T.entry, plainColor: INK, lineGap: 0.4 }, b.links);
+              writeLinkedText(b.text, M.left, y, W, { plainFont: FONT_BOLD, plainSize: T.entry, plainColor: INK, lineGap: 0.4 }, b.links);
               track(doc.y);
             }
           } else {
             const y = doc.y;
-            font("Helvetica-Bold", T.entry, INK);
-            writeLinkedText(b.text, M.left, y, W, { plainFont: "Helvetica-Bold", plainSize: T.entry, plainColor: INK, lineGap: 0.4 }, b.links);
+            font(FONT_BOLD, T.entry, INK);
+            writeLinkedText(b.text, M.left, y, W, { plainFont: FONT_BOLD, plainSize: T.entry, plainColor: INK, lineGap: 0.4 }, b.links);
             const usedH = Math.max(doc.y - y, doc.currentLineHeight(false));
             track(y + usedH);
             doc.y = y + usedH;
@@ -505,42 +658,67 @@ function renderPdf(p, T) {
         }
         case "bullet": {
           const indent = T.indent;
-          font("Helvetica", T.body, INK);
-          const h = textH(b.text, W - indent, { lineGap: T.lead });
+          font(FONT_REG, T.body, INK);
+          const h = measureLinkedHeight(b.text, W - indent, { plainFont: FONT_REG, plainSize: T.body, lineGap: T.lead }, b.links);
+          // Orphan protection: if this is the second-to-last bullet of an entry/section and only
+          // the final bullet would spill onto the next page, move the last two bullets together.
+          const isSecondToLastBullet = blocks[idx + 1]?.type === "bullet" && blocks[idx + 2]?.type !== "bullet";
+          const prevWasBullet = blocks[idx - 1]?.type === "bullet";
+          const nextBulletH = isSecondToLastBullet ? estimateBlockH(idx + 1) : 0;
+          if (allowMultiPage && isSecondToLastBullet && prevWasBullet && doc.y > M.top + 8 && doc.y + h + T.bulletGap + nextBulletH > bottomLimit) {
+            nextPage();
+          } else {
+            ensureSpace(h);
+          }
           const y = doc.y;
+          font(FONT_REG, T.body, INK);
           doc.text("•", M.left + 2, y, { lineBreak: false });
-          // PDFKit justifies wrapped narrative lines but leaves the final line
-          // natural-width, avoiding the stretched-short-line look common in
-          // overformatted resumes. The bullet marker itself stays left aligned.
-          writeLinkedText(b.text, M.left + indent, y, W - indent, { plainFont: "Helvetica", plainSize: T.body, plainColor: INK, lineGap: T.lead, align: "justify" }, b.links);
-          track(y + h);
-          doc.y = y + h + T.bulletGap;
+          const usedH = writeLinkedText(b.text, M.left + indent, y, W - indent, { plainFont: FONT_REG, plainSize: T.body, plainColor: INK, lineGap: T.lead, align: "justify" }, b.links);
+          const finalH = Math.max(h, usedH);
+          track(y + finalH);
+          doc.y = y + finalH + T.bulletGap;
           break;
         }
         case "gap":
-          gap(T.entryGap * 0.5);
+          if (!allowMultiPage || doc.y > M.top + 8) gap(T.entryGap * 0.5);
           break;
+        case "tech": {
+          font(FONT_ITAL, T.sub, MUTED);
+          const h = measureLinkedHeight(b.text, W, { plainFont: FONT_ITAL, plainSize: T.sub, lineGap: T.lead }, b.links);
+          ensureSpace(h + estimateBlockH(idx + 1));
+          const y = doc.y;
+          const usedH = writeLinkedText(b.text, M.left, y, W, { plainFont: FONT_ITAL, plainSize: T.sub, plainColor: MUTED, lineGap: T.lead, align: "left" }, b.links);
+          const finalH = Math.max(h, usedH);
+          track(y + finalH);
+          doc.y = y + finalH + T.bulletGap;
+          break;
+        }
         default: {
           const m = !afterEntry && b.text.match(/^([^:]{2,35}):\s+(.+)$/);
           if (m) {
+            font(FONT_REG, T.body, INK);
+            const estH = textH(b.text, W, { lineGap: T.lead });
+            ensureSpace(estH);
             const y = doc.y;
-            font("Helvetica-Bold", T.body, INK);
+            font(FONT_BOLD, T.body, INK);
             doc.text(safe(`${m[1]}: `), M.left, y, { width: W, continued: true, lineGap: T.lead });
-            font("Helvetica", T.body, INK);
+            font(FONT_REG, T.body, INK);
             doc.text(safe(m[2]), { lineGap: T.lead });
             const usedH = Math.max(doc.y - y, doc.currentLineHeight(false));
             track(y + usedH);
             doc.y = y + usedH + T.bulletGap;
           } else {
-            font(afterEntry ? "Helvetica-Oblique" : "Helvetica", afterEntry ? T.sub : T.body, afterEntry ? MUTED : INK);
-            const h = textH(b.text, W, { lineGap: T.lead });
+            const plainFont = afterEntry ? FONT_ITAL : FONT_REG;
+            const plainSize = afterEntry ? T.sub : T.body;
+            const plainColor = afterEntry ? MUTED : INK;
+            const h = measureLinkedHeight(b.text, W, { plainFont, plainSize, lineGap: T.lead }, b.links);
+            ensureSpace(h);
             const y = doc.y;
-            // Summary and free-form narrative sections benefit from a balanced
-            // right edge. Entry tech lines remain left aligned and muted.
             const align = afterEntry ? "left" : "justify";
-            writeLinkedText(b.text, M.left, y, W, { plainFont: afterEntry ? "Helvetica-Oblique" : "Helvetica", plainSize: afterEntry ? T.sub : T.body, plainColor: afterEntry ? MUTED : INK, lineGap: T.lead, align }, b.links);
-            track(y + h);
-            doc.y = y + h + T.bulletGap;
+            const usedH = writeLinkedText(b.text, M.left, y, W, { plainFont, plainSize, plainColor, lineGap: T.lead, align }, b.links);
+            const finalH = Math.max(h, usedH);
+            track(y + finalH);
+            doc.y = y + finalH + T.bulletGap;
           }
         }
       }
@@ -549,18 +727,404 @@ function renderPdf(p, T) {
   });
 }
 
-async function toPdf(profile) {
-  // Profiles saved before links were bound to their leaves only hold the flat
-  // upload annotations; bind them once, by identity, before rendering.
-  const p = ensureLinksBound(profile);
-  for (const preset of PDF_PRESETS) {
-    const r = await renderPdf(p, preset);
-    if (r.pages === 1 && !r.overflowed) return r.buffer;
+async function selectLayoutPreset(p, { maxPages = 2, phoneEnabled = true, conservativeDocx = false } = {}) {
+  let firstPass = null;
+  for (let i = 0; i < LAYOUT_PRESETS.length; i += 1) {
+    const preset = LAYOUT_PRESETS[i];
+    const r = await renderPdf(p, preset, { allowMultiPage: false, phoneEnabled });
+    if (i === 0) firstPass = r;
+    if (r.pages === 1 && !r.overflowed) {
+      // For DOCX, Word/LibreOffice line metrics can be ~2% taller than PDFKit on dense pages.
+      // If the page bottom sits within 8pt of the bottom margin and a slightly tighter 1-page
+      // preset exists, step down one preset so Word does not spill an extra line onto page 2.
+      const limit = 841.89 - preset.my;
+      if (conservativeDocx && r.maxBottomY > limit - 8 && i + 1 < LAYOUT_PRESETS.length) {
+        const nextR = await renderPdf(p, LAYOUT_PRESETS[i + 1], { allowMultiPage: false, phoneEnabled });
+        if (nextR.pages === 1 && !nextR.overflowed) return { preset: LAYOUT_PRESETS[i + 1], pdfResult: nextR, pageTarget: 1 };
+      }
+      return { preset, pdfResult: r, pageTarget: 1 };
+    }
   }
-  // Never mutate or remove supplied resume content just to satisfy a page
-  // target. A two-page PDF with hidden omissions is worse than a clear export
-  // error the applicant can act on.
-  throw new ResumeLayoutError();
+  if (maxPages <= 1) throw new ResumeLayoutError();
+
+  // Multi-page fallback: start from the comfortable 2-page preset and tighten progressively
+  // until the document fits cleanly within `maxPages` (2 pages by default) at readable sizes.
+  const multiCandidates = [TWO_PAGE_PRESET, ...LAYOUT_PRESETS.slice(2)];
+  let bestMulti = null;
+  for (let i = 0; i < multiCandidates.length; i += 1) {
+    const preset = multiCandidates[i];
+    const r = await renderPdf(p, preset, { allowMultiPage: true, phoneEnabled });
+    bestMulti = { preset, pdfResult: r, pageTarget: r.pages, firstPass };
+    if (r.pages <= maxPages) {
+      if (conservativeDocx && r.maxBottomY > (841.89 - preset.my) - 8 && i + 1 < multiCandidates.length) {
+        const nextR = await renderPdf(p, multiCandidates[i + 1], { allowMultiPage: true, phoneEnabled });
+        if (nextR.pages <= r.pages) return { preset: multiCandidates[i + 1], pdfResult: nextR, pageTarget: nextR.pages, firstPass };
+      }
+      return bestMulti;
+    }
+  }
+  return bestMulti;
+}
+
+async function toPdf(profile, opts = {}) {
+  const p = ensureLinksBound(profile);
+  const phoneEnabled = isPhoneLinksEnabled("pdf", opts);
+  const { pdfResult } = await selectLayoutPreset(p, { maxPages: opts.maxPages ?? 2, phoneEnabled });
+  return pdfResult.buffer;
+}
+
+// ---- DOCX Renderer ---------------------------------------------------------
+const ptToTwip = (pt) => Math.round(pt * 20);
+const halfPt = (pt) => Math.round(pt * 2);
+// Strip XML 1.0 illegal control characters so direct callers never produce corrupt OOXML.
+const xmlSafe = (s) => String(s ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+
+function createWidthEstimator() {
+  const PDFDocument = require("pdfkit");
+  const probe = new PDFDocument({ size: "A4", autoFirstPage: false });
+  return (str, sizePt, bold = false) => {
+    probe.font(bold ? RESUME_FORMAT_CONFIG.fonts.pdfBold : RESUME_FORMAT_CONFIG.fonts.pdf).fontSize(sizePt);
+    return probe.widthOfString(xmlSafe(str));
+  };
+}
+
+async function toDocx(profile, opts = {}) {
+  const docx = require("docx");
+  const {
+    Document,
+    Packer,
+    Paragraph,
+    TextRun,
+    ExternalHyperlink,
+    AlignmentType,
+    BorderStyle,
+    TabStopType,
+    UnderlineType,
+    LevelFormat,
+    LineRuleType,
+    PageOrientation,
+  } = docx;
+
+  const p = ensureLinksBound(profile);
+  const phoneEnabled = isPhoneLinksEnabled("docx", opts);
+  const { preset: T, pageTarget } = await selectLayoutPreset(p, {
+    maxPages: opts.maxPages ?? 2,
+    phoneEnabled,
+    conservativeDocx: true,
+  });
+
+  const DOC_FONT = RESUME_FORMAT_CONFIG.fonts.docx;
+  const A4_WIDTH_TWIP = 11906;
+  const A4_HEIGHT_TWIP = 16838;
+  const marginX = ptToTwip(T.mx);
+  const marginY = ptToTwip(T.my);
+  const contentTwip = A4_WIDTH_TWIP - marginX * 2;
+  const contentPt = 595.28 - T.mx * 2;
+  const allowMultiPage = pageTarget > 1;
+  const measurePt = createWidthEstimator();
+
+  const makeLinkRun = (text, href, sizePt) => new ExternalHyperlink({
+    link: xmlSafe(href),
+    children: [
+      new TextRun({
+        text: xmlSafe(text),
+        font: DOC_FONT,
+        size: halfPt(sizePt),
+        color: LINK_COLOR_HEX,
+        bold: RESUME_FORMAT_CONFIG.linkBold,
+        underline: { type: UnderlineType.NONE },
+      }),
+    ],
+  });
+
+  const makeTextWithLinks = (text, links, { sizePt, bold = false, italics = false, color = INK.replace("#", "") }) => {
+    const str = xmlSafe(text);
+    const spans = resolveTextLinkSpans(str, links);
+    if (!spans.length) {
+      return [new TextRun({ text: str, font: DOC_FONT, size: halfPt(sizePt), bold, italics, color })];
+    }
+    const runs = [];
+    let pos = 0;
+    for (const sp of spans) {
+      if (sp.start > pos) {
+        runs.push(new TextRun({ text: str.slice(pos, sp.start), font: DOC_FONT, size: halfPt(sizePt), bold, italics, color }));
+      }
+      runs.push(makeLinkRun(sp.displayText, sp.href, sizePt));
+      pos = sp.end;
+    }
+    if (pos < str.length) {
+      runs.push(new TextRun({ text: str.slice(pos), font: DOC_FONT, size: halfPt(sizePt), bold, italics, color }));
+    }
+    return runs;
+  };
+
+  const makeContactParagraphs = (b) => {
+    const items = b.items || String(b.text).split(" | ").map((text) => ({ text, type: "text" }));
+    const sep = "  |  ";
+    const sepW = measurePt(sep, T.contact, false);
+    const lines = [];
+    let cur = [];
+    let curW = 0;
+    for (const item of items) {
+      const w = measurePt(item.text, T.contact, false);
+      if (cur.length && curW + sepW + w > contentPt * 0.96) {
+        lines.push(cur);
+        cur = [];
+        curW = 0;
+      }
+      curW += (cur.length ? sepW : 0) + w;
+      cur.push(item);
+    }
+    if (cur.length) lines.push(cur);
+
+    const mutedHex = MUTED.replace("#", "");
+    return lines.map((lineItems, li) => {
+      const children = [];
+      lineItems.forEach((item, idx) => {
+        if (idx > 0) children.push(new TextRun({ text: sep, font: DOC_FONT, size: halfPt(T.contact), color: mutedHex }));
+        const info = resolveContactLinks(item, { phoneEnabled });
+        if (info.mode === "whole") {
+          children.push(makeLinkRun(item.text, info.href, T.contact));
+        } else if (info.mode === "spans") {
+          const str = xmlSafe(item.text);
+          let pos = 0;
+          for (const sp of info.spans) {
+            if (sp.start > pos) {
+              children.push(new TextRun({ text: str.slice(pos, sp.start), font: DOC_FONT, size: halfPt(T.contact), color: mutedHex }));
+            }
+            children.push(makeLinkRun(sp.displayText, sp.href, T.contact));
+            pos = sp.end;
+          }
+          if (pos < str.length) {
+            children.push(new TextRun({ text: str.slice(pos), font: DOC_FONT, size: halfPt(T.contact), color: mutedHex }));
+          }
+        } else {
+          children.push(new TextRun({ text: xmlSafe(item.text), font: DOC_FONT, size: halfPt(T.contact), color: mutedHex }));
+        }
+      });
+      return new Paragraph({
+        alignment: AlignmentType.CENTER,
+        keepLines: true,
+        spacing: { before: 0, after: ptToTwip(li === lines.length - 1 ? 3 : 1.5), line: Math.round(((T.contact + 1.5) / T.contact) * 240), lineRule: LineRuleType.AUTO },
+        children,
+      });
+    });
+  };
+
+  const bodyLineRule = Math.round(((T.body + T.lead) / T.body) * 240);
+  const blocks = toBlocks(p);
+  const kids = [];
+  let afterEntry = false;
+  let hasPrintedHeading = false;
+
+  blocks.forEach((b, idx) => {
+    switch (b.type) {
+      case "name":
+        kids.push(new Paragraph({
+          alignment: AlignmentType.CENTER,
+          keepNext: true,
+          keepLines: true,
+          spacing: { before: 0, after: ptToTwip(2) },
+          children: [new TextRun({ text: xmlSafe(b.text), font: DOC_FONT, bold: true, size: halfPt(T.name), color: INK.replace("#", "") })],
+        }));
+        break;
+      case "subtitle":
+        kids.push(new Paragraph({
+          alignment: AlignmentType.CENTER,
+          keepNext: true,
+          keepLines: true,
+          spacing: { before: 0, after: ptToTwip(2) },
+          children: [new TextRun({ text: xmlSafe(b.text), font: DOC_FONT, bold: true, size: halfPt(T.subtitle), color: SUBTLE.replace("#", "") })],
+        }));
+        break;
+      case "contact":
+        kids.push(...makeContactParagraphs(b));
+        break;
+      case "heading": {
+        afterEntry = false;
+        const preGap = hasPrintedHeading ? T.secGap : Math.max(4, T.secGap * 0.7);
+        hasPrintedHeading = true;
+        kids.push(new Paragraph({
+          alignment: AlignmentType.LEFT,
+          keepNext: true,
+          keepLines: true,
+          spacing: { before: ptToTwip(preGap), after: ptToTwip(T.ruleGap) },
+          border: {
+            bottom: { color: ACCENT.replace("#", ""), space: 2, style: BorderStyle.SINGLE, size: 6 },
+          },
+          children: [new TextRun({ text: xmlSafe(b.text).toUpperCase(), font: DOC_FONT, bold: true, size: halfPt(T.heading), color: ACCENT.replace("#", "") })],
+        }));
+        break;
+      }
+      case "entryHeader": {
+        const preGap = afterEntry ? T.entryGap : Math.max(0.5, T.entryGap * 0.25);
+        afterEntry = true;
+        const { left, date } = splitTrailingDate(b.text);
+        const ARIAL_WIDTH_MARGIN = 1.04;
+        const dateW = date ? measurePt(date, T.date, false) * ARIAL_WIDTH_MARGIN : 0;
+        if (date && dateW < contentPt * 0.45) {
+          const leftW = contentPt - dateW - 10;
+          const fitCandidate = [T.entry, Math.min(T.entry, 9.0), Math.min(T.entry, 8.5)]
+            .find((sz) => measurePt(left, sz, true) * ARIAL_WIDTH_MARGIN <= leftW);
+          if (fitCandidate) {
+            const children = [
+              ...makeTextWithLinks(left, b.links, { sizePt: fitCandidate, bold: true, color: INK.replace("#", "") }),
+              new TextRun({ text: "\t", font: DOC_FONT, size: halfPt(fitCandidate) }),
+              new TextRun({ text: xmlSafe(date), font: DOC_FONT, size: halfPt(T.date), color: MUTED.replace("#", ""), bold: false }),
+            ];
+            kids.push(new Paragraph({
+              alignment: AlignmentType.LEFT,
+              keepNext: true,
+              keepLines: true,
+              tabStops: [{ type: TabStopType.RIGHT, position: contentTwip }],
+              spacing: { before: ptToTwip(preGap), after: ptToTwip(1) },
+              children,
+            }));
+          } else {
+            const entrySize = Math.min(T.entry, 9.0);
+            kids.push(new Paragraph({
+              alignment: AlignmentType.LEFT,
+              keepNext: true,
+              keepLines: true,
+              spacing: { before: ptToTwip(preGap), after: ptToTwip(1) },
+              children: [
+                ...makeTextWithLinks(left, b.links, { sizePt: entrySize, bold: true, color: INK.replace("#", "") }),
+                new TextRun({ text: "  |  ", font: DOC_FONT, size: halfPt(T.date), color: MUTED.replace("#", ""), bold: false }),
+                new TextRun({ text: xmlSafe(date), font: DOC_FONT, size: halfPt(T.date), color: MUTED.replace("#", ""), bold: false }),
+              ],
+            }));
+          }
+        } else {
+          kids.push(new Paragraph({
+            alignment: AlignmentType.LEFT,
+            keepNext: true,
+            keepLines: true,
+            spacing: { before: ptToTwip(preGap), after: ptToTwip(1) },
+            children: makeTextWithLinks(b.text, b.links, { sizePt: T.entry, bold: true, color: INK.replace("#", "") }),
+          }));
+        }
+        break;
+      }
+      case "tech":
+        kids.push(new Paragraph({
+          alignment: AlignmentType.LEFT,
+          keepNext: true,
+          keepLines: true,
+          spacing: { before: 0, after: ptToTwip(1.5), line: Math.round(((T.sub + T.lead) / T.sub) * 240), lineRule: LineRuleType.AUTO },
+          children: makeTextWithLinks(b.text, b.links, { sizePt: T.sub, italics: true, color: MUTED.replace("#", "") }),
+        }));
+        break;
+      case "skillLine": {
+        const m = b.text.match(/^([^:]{2,35}):\s+(.+)$/);
+        const children = m
+          ? [
+              new TextRun({ text: `${xmlSafe(m[1])}: `, font: DOC_FONT, bold: true, size: halfPt(T.body), color: INK.replace("#", "") }),
+              new TextRun({ text: xmlSafe(m[2]), font: DOC_FONT, size: halfPt(T.body), color: INK.replace("#", "") }),
+            ]
+          : makeTextWithLinks(b.text, b.links, { sizePt: T.body, color: INK.replace("#", "") });
+        kids.push(new Paragraph({
+          alignment: AlignmentType.LEFT,
+          keepLines: true,
+          spacing: { before: 0, after: ptToTwip(T.bulletGap), line: bodyLineRule, lineRule: LineRuleType.AUTO },
+          children,
+        }));
+        break;
+      }
+      case "bullet": {
+        const isSecondToLastBullet = blocks[idx + 1]?.type === "bullet" && blocks[idx + 2]?.type !== "bullet";
+        const prevWasBullet = blocks[idx - 1]?.type === "bullet";
+        const isLongWrapped = b.text.length > 75;
+        kids.push(new Paragraph({
+          alignment: isLongWrapped ? AlignmentType.JUSTIFIED : AlignmentType.LEFT,
+          numbering: { reference: "resume-bullets", level: 0 },
+          keepLines: true,
+          keepNext: allowMultiPage && isSecondToLastBullet && prevWasBullet,
+          spacing: { before: 0, after: ptToTwip(T.bulletGap), line: bodyLineRule, lineRule: LineRuleType.AUTO },
+          children: makeTextWithLinks(b.text, b.links, { sizePt: T.body, color: INK.replace("#", "") }),
+        }));
+        break;
+      }
+      case "gap":
+        kids.push(new Paragraph({
+          spacing: { before: 0, after: ptToTwip(T.entryGap * 0.4), line: 240, lineRule: LineRuleType.AUTO },
+          children: [],
+        }));
+        break;
+      default: {
+        const isNarrative = !afterEntry && b.text.length > 85;
+        kids.push(new Paragraph({
+          alignment: isNarrative ? AlignmentType.JUSTIFIED : AlignmentType.LEFT,
+          keepLines: true,
+          spacing: {
+            before: 0,
+            after: ptToTwip(T.bulletGap),
+            line: afterEntry ? Math.round(((T.sub + T.lead) / T.sub) * 240) : bodyLineRule,
+            lineRule: LineRuleType.AUTO,
+          },
+          children: makeTextWithLinks(b.text, b.links, {
+            sizePt: afterEntry ? T.sub : T.body,
+            italics: afterEntry,
+            color: (afterEntry ? MUTED : INK).replace("#", ""),
+          }),
+        }));
+      }
+    }
+  });
+
+  const doc = new Document({
+    title: p.personalInfo?.name ? `${xmlSafe(p.personalInfo.name)} - Resume` : "Resume",
+    creator: xmlSafe(p.personalInfo?.name || "TrackTrail"),
+    styles: {
+      default: {
+        document: {
+          run: { font: DOC_FONT, size: halfPt(T.body), color: INK.replace("#", "") },
+          paragraph: { spacing: { before: 0, after: 0 } },
+        },
+        hyperlink: {
+          run: {
+            font: DOC_FONT,
+            color: LINK_COLOR_HEX,
+            bold: RESUME_FORMAT_CONFIG.linkBold,
+            underline: { type: UnderlineType.NONE },
+          },
+        },
+      },
+    },
+    numbering: {
+      config: [
+        {
+          reference: "resume-bullets",
+          levels: [
+            {
+              level: 0,
+              format: LevelFormat.BULLET,
+              text: "\u2022",
+              alignment: AlignmentType.LEFT,
+              style: {
+                paragraph: {
+                  indent: { left: ptToTwip(T.indent + 3), hanging: ptToTwip(T.indent - 2) },
+                },
+                run: { font: DOC_FONT, size: halfPt(T.body), color: INK.replace("#", "") },
+              },
+            },
+          ],
+        },
+      ],
+    },
+    sections: [
+      {
+        properties: {
+          page: {
+            size: { width: A4_WIDTH_TWIP, height: A4_HEIGHT_TWIP, orientation: PageOrientation.PORTRAIT },
+            margin: { top: marginY, bottom: marginY, left: marginX, right: marginX },
+          },
+        },
+        children: kids,
+      },
+    ],
+  });
+
+  return Packer.toBuffer(doc);
 }
 
 async function exportProfile(profile, format, opts = {}) {
@@ -570,9 +1134,21 @@ async function exportProfile(profile, format, opts = {}) {
   if (format === "txt") body = Buffer.from(toText(profile), "utf8");
   else if (format === "md") body = Buffer.from(toMarkdown(profile), "utf8");
   else if (format === "html") body = Buffer.from(toHtml(profile, opts), "utf8");
-  else if (format === "docx") body = await toDocx(profile);
-  else body = await toPdf(profile);
+  else if (format === "docx") body = await toDocx(profile, opts);
+  else body = await toPdf(profile, opts);
   return { buffer: body, mime: f.mime, ext: f.ext };
 }
 
-module.exports = { ResumeLayoutError, splitTrailingDate, toBlocks, toText, toMarkdown, toHtml, exportProfile, EXPORT_FORMATS };
+module.exports = {
+  ResumeLayoutError,
+  LAYOUT_PRESETS,
+  TWO_PAGE_PRESET,
+  splitTrailingDate,
+  selectLayoutPreset,
+  toBlocks,
+  toText,
+  toMarkdown,
+  toHtml,
+  exportProfile,
+  EXPORT_FORMATS,
+};

@@ -227,9 +227,9 @@ test("PDF export: text is real, ordered, ATS-extractable; sections keep their or
 test("PDF export justifies wrapped summary and narrative bullet lines without changing page geometry", async () => {
   const res = await render(fx.REFERENCE_RESUME);
   assertOnePageAtsInvariants(res, "JUSTIFIED_REFERENCE");
-  const contentWidth = 595.28 - (31 * 2); // reference fixture selects the 31pt preset
   const summaryLine = res.geom.items.find((it) => it.str.startsWith("B.Tech Computer Science student"));
   const narrativeLine = res.geom.items.find((it) => it.str.startsWith("Built a repair pipeline that generates patches"));
+  const contentWidth = 595.28 - (summaryLine.x * 2);
   assert.ok(summaryLine && summaryLine.w >= contentWidth - 1, "summary line is justified to the content width");
   assert.ok(narrativeLine && narrativeLine.w >= contentWidth - 14, "wrapped narrative bullet line is justified inside its indent");
 });
@@ -341,7 +341,7 @@ Data Analyst Intern — MetricWorks | May 2025 - Jul 2025
   }
 });
 
-test("Overfull resumes report a one-page layout error rather than silently deleting facts", async () => {
+test("Genuinely lengthy resumes paginate cleanly to 2 pages without dropping facts; maxPages:1 still enforces single-page error", async () => {
   const mega = `Extreme Candidate
 extreme@example.com | github.com/extreme
 
@@ -373,7 +373,17 @@ CERTIFICATIONS
 • Cloud Practitioner Certification
 `;
   const profile = parseResume(mega).profile;
-  await assert.rejects(() => exportProfile(profile, "pdf"), { code: "resume_does_not_fit_one_page" });
+  await assert.rejects(() => exportProfile(profile, "pdf", { maxPages: 1 }), { code: "resume_does_not_fit_one_page" });
+  const { buffer } = await exportProfile(profile, "pdf");
+  const { PDFParse } = require("pdf-parse");
+  const parser = new PDFParse({ data: new Uint8Array(buffer) });
+  const info = await parser.getInfo();
+  const out = await parser.getText();
+  await parser.destroy();
+  assert.equal(info.total ?? info.numPages, 2, "genuinely lengthy resume paginates to 2 pages");
+  for (const marker of ["Extreme Candidate", "Mega Project One", "Mega Project Two", "Cloud Practitioner Certification"]) {
+    assert.ok(out.text.includes(marker), `missing preserved content: ${marker}`);
+  }
 });
 
 test("End-to-end tailoring + approval + PDF download on Reference Resume preserves facts and stays 1 page", async (t) => {

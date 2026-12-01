@@ -31,6 +31,30 @@ module.exports = {
   CHANGE_STATUS: { PENDING: "pending", ACCEPTED: "accepted", REJECTED: "rejected" },
   SESSION_STATUS: { QUEUED: "queued", RUNNING: "running", SUCCEEDED: "succeeded", FAILED: "failed" },
 
+  // Centralized resume rendering & hyperlink appearance settings shared across PDF, DOCX, and HTML.
+  RESUME_FORMAT_CONFIG: {
+    linkColor: "#365F78",
+    linkColorHex: "365F78",
+    linkBold: false,
+    inkColor: "#111827",
+    subtleColor: "#1F2937",
+    mutedColor: "#4B5563",
+    accentColor: "#1F3A5F",
+    phoneLinks: {
+      enabled: true,
+      pdf: true,
+      docx: true,
+      html: true,
+    },
+    fonts: {
+      pdf: "Helvetica",
+      pdfBold: "Helvetica-Bold",
+      pdfItalic: "Helvetica-Oblique",
+      docx: "Arial",
+      html: 'Arial, "Liberation Sans", Calibri, Helvetica, sans-serif',
+    },
+  },
+
   MSG: {
     NO_RESUME: "Upload your resume before tailoring.",
     JD_TOO_SHORT: "The job description does not contain enough information.",

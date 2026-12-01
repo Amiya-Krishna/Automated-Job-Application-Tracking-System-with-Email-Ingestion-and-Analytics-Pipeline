@@ -44,6 +44,10 @@ const NEUTRAL_WORDS = new Set(`
   interface interfaces code data report reports layout layouts bug bugs issue issues
   screen screens team teams company internal public request requests based
   also both each other new existing several various multiple different
+  check checks checking prevent prevents preventing store stores storing
+  serve serves serving run runs running process processes processing
+  validate validates validating parse parses parsing track tracks tracking
+  generate generates generating
 `.split(/\s+/).filter(Boolean));
 const NEUTRAL_STEMS = new Set([...NEUTRAL_WORDS].map(stem));
 

@@ -30,12 +30,12 @@ function resolveList(profile, listPath) {
 function collectUnits(profile) {
   const units = new Map();
   if (profile.summary) {
-    units.set(profile.summary.id, { id: profile.summary.id, kind: "summary", section: "summary", text: profile.summary.text, entryId: null, support: null });
+    units.set(profile.summary.id, { id: profile.summary.id, kind: "summary", section: "summary", text: profile.summary.text, entryId: null, support: null, links: profile.summary.links || null });
   }
   for (const [list, kind, section] of [[profile.experience, "experience_bullet", "experience"], [profile.projects, "project_bullet", "projects"]]) {
     for (const e of list) {
       const support = [...e.headerLines.map((h) => h.text), e.tech?.text || ""].join(" \n ");
-      for (const b of e.bullets) units.set(b.id, { id: b.id, kind, section, text: b.text, entryId: e.id, support });
+      for (const b of e.bullets) units.set(b.id, { id: b.id, kind, section, text: b.text, entryId: e.id, support, links: b.links || null });
     }
   }
   for (const g of profile.skills) for (const it of g.items) units.set(it.id, { id: it.id, kind: "skill", section: "skills", text: it.text, entryId: g.id, support: null });

@@ -17,9 +17,135 @@ const { collectUnits, applyChanges, assertStructurallySound, labelOf, clone } = 
 const { findSkillMentions, relation, getSkill, literalTermRegex } = require("./skillTaxonomy");
 const { validateRewrite } = require("./evidenceValidator");
 const { detectInjection, normalizeForCompare } = require("./textSanitize");
+const { locateLabel } = require("./linkBinding");
 const { LIMITS, MATCH, CHANGE_STATUS, VALIDATOR_VERSION } = require("./constants");
+const natural = require("natural");
+
+function preservesBoundLinks(unit, proposed) {
+  if (!Array.isArray(unit?.links) || !unit.links.length) return { ok: true };
+  const missing = [];
+  for (const l of unit.links) {
+    const label = String(l?.label || "").trim();
+    if (!label) continue;
+    const origCount = locateLabel(unit.text, label).length;
+    const newCount = locateLabel(proposed, label).length;
+    if (origCount > 0 && newCount < origCount) missing.push(label);
+  }
+  if (!missing.length) return { ok: true };
+  return {
+    ok: false,
+    violations: missing.map((lbl) => ({ code: "dropped_link_label", detail: `Rewrite dropped bound hyperlink label "${lbl}".` })),
+  };
+}
 
 const listJoin = (arr) => (arr.length <= 1 ? arr.join("") : `${arr.slice(0, -1).join(", ")} and ${arr[arr.length - 1]}`);
+const wordCount = (s) => String(s || "").trim().split(/\s+/).filter(Boolean).length;
+
+const FILLER_RULES = [
+  [/\bthat (?:was|were|is) responsible for\b/gi, "for"],
+  [/\bwhich (?:was|were|is) responsible for\b/gi, "for"],
+  [/\b(?:was|were) responsible for\b/gi, ""],
+  [/\bresponsible for\b/gi, ""],
+  [/\bthat was (?:built|designed|created|developed) to\b/gi, "to"],
+  [/\bwhich was (?:built|designed|created|developed) to\b/gi, "to"],
+  [/\b(?:that|which) (?:allows|enables) users to\b/gi, "to"],
+  [/\bin order to\b/gi, "to"],
+  [/\bfor the purpose of\b/gi, "for"],
+  [/\bwith the help of\b/gi, "using"],
+  [/\bwith the use of\b/gi, "using"],
+  [/\bby making use of\b/gi, "using"],
+  [/\bmaking use of\b/gi, "using"],
+  [/\bby utilizing\b/gi, "using"],
+  [/\butilizing\b/gi, "using"],
+  [/\ba variety of different\b/gi, ""],
+  [/\bvarious different\b/gi, ""],
+  [/\bdifferent types of\b/gi, ""],
+  [/\ba wide range of\b/gi, ""],
+  [/\ba number of\b/gi, ""],
+  [/\balready existed in\b/gi, "existed in"],
+  [/\bsuccessfully\b/gi, ""],
+  [/\beffectively\b/gi, ""],
+  [/\befficiently\b/gi, ""],
+];
+
+/**
+ * Deterministically condenses verbose filler phrasing while preserving every
+ * technical fact, tool, entity, and metric. Returns null if no meaningful
+ * condensation applies.
+ */
+function condenseVerboseText(text) {
+  const src = String(text || "").trim();
+  if (src.length < 110 && wordCount(src) < 19) return null;
+  let out = src;
+  for (const [re, rep] of FILLER_RULES) out = out.replace(re, rep);
+  out = out
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:])/g, "$1")
+    .replace(/\(\s+/g, "(")
+    .replace(/\s+\)/g, ")")
+    .trim();
+  if (!out || out.length > src.length - 8) return null;
+  if (/^[a-z]/.test(out) && /^[A-Z]/.test(src)) out = out[0].toUpperCase() + out.slice(1);
+  return out;
+}
+
+const STOP_WORDS = new Set(natural.stopwords);
+const stemToken = (w) => natural.PorterStemmer.stem(w.toLowerCase());
+
+function buildTraceabilityReport({ sourceProfile, finalProfile, changes, unsupportedClaims }) {
+  const srcUnits = collectUnits(sourceProfile);
+  const dstUnits = collectUnits(finalProfile);
+  const changeByUnit = new Map(changes.filter((c) => c.op === "rewrite").map((c) => [c.unitId, c]));
+  const reorderedLists = changes
+    .filter((c) => c.op === "reorder")
+    .map((c) => ({ section: c.section, listPath: c.listPath, reason: c.reason }));
+
+  const units = [];
+  for (const [unitId, src] of srcUnits) {
+    const dst = dstUnits.get(unitId);
+    const tailoredText = dst ? dst.text : src.text;
+    const ch = changeByUnit.get(unitId);
+    let status = "unchanged";
+    if (tailoredText !== src.text) {
+      status = tailoredText.length < src.text.length * 0.92 ? "condensed" : "reworded";
+    }
+    const dstStems = new Set((tailoredText.match(/[A-Za-z0-9]+/g) || []).map(stemToken));
+    const omittedTokens = status === "unchanged"
+      ? []
+      : [...new Set((src.text.match(/[A-Za-z0-9]+/g) || []).filter((t) => {
+          const low = t.toLowerCase();
+          return low.length >= 3 && !STOP_WORDS.has(low) && !dstStems.has(stemToken(t));
+        }))];
+    units.push({
+      unitId,
+      section: src.section,
+      kind: src.kind,
+      original: src.text,
+      tailored: tailoredText,
+      status,
+      lengthDelta: tailoredText.length - src.text.length,
+      omittedTokens,
+      reason: ch ? ch.reason : "Preserved verbatim from source resume.",
+    });
+  }
+
+  return {
+    totalSourceUnits: srcUnits.size,
+    preservedUnits: dstUnits.size,
+    condensedCount: units.filter((u) => u.status === "condensed").length,
+    rewordedCount: units.filter((u) => u.status === "reworded").length,
+    reorderedLists,
+    units,
+    rejectedProposals: (unsupportedClaims || []).map((u) => ({
+      unitId: u.unitId,
+      section: u.section,
+      original: u.original,
+      proposed: u.proposed,
+      reasons: (u.violations || []).map((v) => v.detail || v.code),
+    })),
+    droppedSections: [],
+  };
+}
 
 function makeRelevance(match) {
   const cache = new Map();
@@ -170,9 +296,11 @@ function buildTailoring({ profile, facts, match, resumeText, provider, log = () 
     const forbiddenTerms = [...new Set(match.results.filter((r) => r.state !== MATCH.MATCHED).flatMap((r) => [r.requirement, ...(r.surfaceForms || [])]))];
     const units = collectUnits(profile);
     const matchedReqs = match.results.filter((r) => r.state === MATCH.MATCHED);
+    const rewrittenUnitIds = new Set();
 
     if (provider.usesLLM) {
       const cands = [];
+      const condenseUnitIds = [];
       for (const u of units.values()) {
         if (u.kind === "skill") continue;
         if (detectInjection(u.text).length) continue; // never hand instruction-like text to a model
@@ -181,11 +309,15 @@ function buildTailoring({ profile, facts, match, resumeText, provider, log = () 
         const jdTerms = [...new Set(matchedReqs.filter((r) => r.recognized && supportIds.has(r.canonical)).flatMap((r) => r.surfaceForms))];
         const verifiedTerms = u.kind === "summary" ? [...new Set(findSkillMentions(u.text).map((m) => m.name))] : [...new Set(findSkillMentions(u.text + " " + (u.support || "")).map((m) => m.name))];
         const rel = relevance(u.text);
-        if (u.kind !== "summary" && rel <= 0) continue;
-        cands.push({ ...u, verifiedTerms, jdTerms: u.kind === "summary" ? jdTerms : jdTerms.filter((t) => supportIds.size), rel: u.kind === "summary" ? Number.MAX_SAFE_INTEGER : rel });
+        const isVerbose = u.text.length >= 125 || wordCount(u.text) >= 22;
+        if (u.kind !== "summary" && rel <= 0 && !isVerbose) continue;
+        if (isVerbose) condenseUnitIds.push(u.id);
+        cands.push({ ...u, verifiedTerms, jdTerms: u.kind === "summary" ? jdTerms : jdTerms.filter((t) => supportIds.size), rel: u.kind === "summary" ? Number.MAX_SAFE_INTEGER : (rel > 0 ? rel : 0.01) });
       }
       cands.sort((a, b) => b.rel - a.rel);
       const chosen = cands.slice(0, LIMITS.MAX_REWRITE_UNITS);
+      const chosenIds = new Set(chosen.map((c) => c.id));
+      const chosenCondenseIds = condenseUnitIds.filter((id) => chosenIds.has(id));
       const accepted = new Map();
       let pending = chosen;
       let feedback = [];
@@ -193,7 +325,13 @@ function buildTailoring({ profile, facts, match, resumeText, provider, log = () 
       for (let attempt = 0; attempt < 2 && pending.length; attempt += 1) {
         let resp;
         try {
-          resp = await provider.generateTailoring({ units: pending, forbiddenTerms, conservative: attempt > 0, feedback });
+          resp = await provider.generateTailoring({
+            units: pending,
+            forbiddenTerms,
+            conservative: attempt > 0,
+            feedback,
+            ...(chosenCondenseIds.length ? { condenseUnitIds: chosenCondenseIds } : {}),
+          });
           aiUsage = resp.usage || aiUsage;
           aiServedBy = resp.servedBy || aiServedBy;
           aiFallbackUsed = aiFallbackUsed || Boolean(resp.fallbackUsed);
@@ -215,8 +353,9 @@ function buildTailoring({ profile, facts, match, resumeText, provider, log = () 
             proposed: rw.proposed, original: unit.text, support: supportFor(unit, resumeText), forbiddenTerms,
             kind: unit.kind === "summary" ? "summary" : "bullet",
           });
-          if (res.ok) accepted.set(unit.id, { unit, proposed: rw.proposed.trim() });
-          else failedNow.set(unit.id, { unit, proposed: rw.proposed, violations: res.violations });
+          const linkCheck = preservesBoundLinks(unit, rw.proposed);
+          if (res.ok && linkCheck.ok) accepted.set(unit.id, { unit, proposed: rw.proposed.trim() });
+          else failedNow.set(unit.id, { unit, proposed: rw.proposed, violations: [...(res.violations || []), ...(linkCheck.violations || [])] });
         }
         // The retry is conservative and only covers units that failed.
         pending = [...failedNow.values()].map((f) => f.unit);
@@ -229,22 +368,55 @@ function buildTailoring({ profile, facts, match, resumeText, provider, log = () 
       }
 
       for (const { unit, proposed } of accepted.values()) {
+        rewrittenUnitIds.add(unit.id);
         const supportIds = new Set(findSkillMentions(proposed).map((m) => m.id));
         const names = matchedReqs.filter((r) => r.recognized && supportIds.has(r.canonical)).map((r) => r.requirement);
+        const condensed = proposed.length < unit.text.length * 0.92;
         push({
           section: unit.section, op: "rewrite", unitId: unit.id,
           originalText: unit.text, proposedText: proposed,
-          reason: names.length
-            ? `Reworded to make your existing ${listJoin(names.slice(0, 4))} experience clearer. Every skill and fact in the new wording was already in this item.`
-            : "Reworded for clarity. Every skill and fact in the new wording was already in this item.",
+          reason: condensed
+            ? "Condensed verbose phrasing into concise technical wording while preserving every skill and fact."
+            : names.length
+              ? `Reworded to make your existing ${listJoin(names.slice(0, 4))} experience clearer. Every skill and fact in the new wording was already in this item.`
+              : "Reworded for clarity. Every skill and fact in the new wording was already in this item.",
           evidenceIds: [factByUnit.get(unit.id), ...entryHeaderFacts(profile, unit.entryId, factByUnit)].filter(Boolean),
           source: "ai",
         });
       }
     }
 
+    // ----------------------------------------- deterministic verbose condensation
+    for (const u of units.values()) {
+      if (u.kind === "skill" || rewrittenUnitIds.has(u.id)) continue;
+      if (detectInjection(u.text).length) continue;
+      const condensed = condenseVerboseText(u.text);
+      if (!condensed) continue;
+      const check = validateRewrite({
+        proposed: condensed,
+        original: u.text,
+        support: supportFor(u, resumeText),
+        forbiddenTerms,
+        kind: u.kind === "summary" ? "summary" : "bullet",
+      });
+      if (!check.ok || !preservesBoundLinks(u, condensed).ok) continue;
+      rewrittenUnitIds.add(u.id);
+      push({
+        section: u.section,
+        op: "rewrite",
+        unitId: u.id,
+        originalText: u.text,
+        proposedText: condensed,
+        reason: "Condensed redundant filler phrasing while preserving all technical details and facts.",
+        evidenceIds: [factByUnit.get(u.id), ...entryHeaderFacts(profile, u.entryId, factByUnit)].filter(Boolean),
+        source: "deterministic",
+      });
+    }
+
+    const finalPreview = resolveProfile(profile, changes, { include: [CHANGE_STATUS.PENDING] }).profile;
+    const traceability = buildTraceabilityReport({ sourceProfile: profile, finalProfile: finalPreview, changes, unsupportedClaims });
     const recommendations = buildRecommendations({ match, profile, changes });
-    return { changes, unsupportedClaims, recommendations, warnings, aiStatus, aiUsed: provider.usesLLM && aiStatus === "ok", aiUsage, aiServedBy, aiFallbackUsed, forbiddenTerms };
+    return { changes, unsupportedClaims, recommendations, warnings, aiStatus, aiUsed: provider.usesLLM && aiStatus === "ok", aiUsage, aiServedBy, aiFallbackUsed, forbiddenTerms, traceability };
   })();
 }
 
@@ -313,4 +485,4 @@ function verifyResult({ source, result, applied, resumeText, forbiddenTerms }) {
   return { ok: violations.length === 0, violations };
 }
 
-module.exports = { buildTailoring, resolveProfile, verifyResult, validateSkillRename, toOp, clone };
+module.exports = { buildTailoring, resolveProfile, verifyResult, validateSkillRename, condenseVerboseText, buildTraceabilityReport, toOp, clone };
