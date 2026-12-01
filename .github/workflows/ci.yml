@@ -158,7 +158,7 @@ jobs:
         working-directory: server
 
       - name: Install mobile dependencies
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Lint mobile
         run: npm run lint
