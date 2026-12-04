@@ -37,17 +37,23 @@ function descriptionSimilarity(a, b) {
  * Returns { id } of the canonical duplicate, or null if genuinely new.
  * newJob: { title, company, description, companyId, postedAt, ownerUserId }
  *
- * Scoped by ownership: a job may only be a duplicate of a GLOBAL job or of one of the SAME
- * owner's private jobs - never of another user's private job (that would link two accounts and
- * leak one user's data). A global job (ownerUserId null/undefined) only matches global jobs.
+ * Scoped by ownership:
+ *  - A GLOBAL job (ownerUserId null/undefined) only matches existing GLOBAL jobs
+ *    (visibility = 'GLOBAL' AND owner_user_id IS NULL) — never a user's private job.
+ *  - A PRIVATE job (ownerUserId set) may match a GLOBAL job or one of the SAME owner's
+ *    private jobs — never another user's private job.
  */
 async function findDuplicate(newJob) {
   const hash = contentHash(newJob);
   const owner = newJob.ownerUserId ? Number(newJob.ownerUserId) : null;
 
+  const scopeClause = owner
+    ? "((visibility = 'GLOBAL' AND owner_user_id IS NULL) OR owner_user_id = $2::int)"
+    : "(visibility = 'GLOBAL' AND owner_user_id IS NULL AND $2::int IS NULL)";
+
   const exact = await query(
     `SELECT id FROM jobs
-      WHERE content_hash = $1 AND (owner_user_id IS NULL OR owner_user_id = $2::int)
+      WHERE content_hash = $1 AND ${scopeClause}
       ORDER BY (owner_user_id IS NULL) DESC, id ASC
       LIMIT 1`,
     [hash, owner],
@@ -55,11 +61,17 @@ async function findDuplicate(newJob) {
   if (exact.rows.length) return { id: exact.rows[0].id, matchType: "exact" };
 
   if (!newJob.companyId) return null;
+  if (!String(newJob.description || "").trim()) return null;
+
+  const candidatesScope = owner
+    ? "((visibility = 'GLOBAL' AND owner_user_id IS NULL) OR owner_user_id = $4::int)"
+    : "(visibility = 'GLOBAL' AND owner_user_id IS NULL AND $4::int IS NULL)";
 
   const candidates = await query(
     `SELECT id, normalized_title, description FROM jobs
      WHERE company_id = $1
-       AND (owner_user_id IS NULL OR owner_user_id = $4::int)
+       AND ${candidatesScope}
+       AND length(trim(description)) > 0
        AND ($2::timestamptz IS NULL OR posted_at BETWEEN $2::timestamptz - make_interval(days => $3::int)
                                                        AND $2::timestamptz + make_interval(days => $3::int))
      ORDER BY (owner_user_id IS NULL) DESC, id ASC`,

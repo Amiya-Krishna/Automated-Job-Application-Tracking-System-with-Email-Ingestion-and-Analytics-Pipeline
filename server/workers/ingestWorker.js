@@ -27,11 +27,12 @@ const ingestWorker = new Worker(
     const trackedJobId = bullJob.data?.trackedJobId;
     const resolvedJobId =
       result.status === "duplicate" ? result.canonicalJobId : result.jobId;
-    if (trackedJobId && resolvedJobId) {
+    const creatorUserId = Number(bullJob.data?.createdByUserId || bullJob.data?.ownerUserId);
+    if (trackedJobId && resolvedJobId && Number.isInteger(creatorUserId) && creatorUserId > 0) {
       try {
         // scoped to the owner: a forged trackedJobId can never relink someone else's row
         await prisma.trackedJob.updateMany({
-          where: { id: Number(trackedJobId), userId: Number(bullJob.data.ownerUserId) },
+          where: { id: Number(trackedJobId), userId: creatorUserId },
           data: { engineJobId: BigInt(resolvedJobId) },
         });
       } catch (err) {

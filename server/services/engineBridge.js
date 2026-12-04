@@ -1,91 +1,86 @@
-// Bridges the manual tracker (TrackedJob) into the engine pipeline
-// (jobs / match_scores) so "matching must run for manually added jobs"
-// without duplicating dedup/normalization logic that already lives in
-// ingestionService.js.
-//
-// Design: a TrackedJob only has `company` + `role` required by its own
-// form. The engine's `jobs` table requires a non-null `description` and
-// `source_url`. So we only bridge a TrackedJob once it has *enough* data
-// to be meaningfully matched and deduped — otherwise we'd be creating
-// junk engine rows with empty descriptions that would always score 0 and
-// pollute the corpus used for TF-IDF idf weighting.
-//
-// "Enough data" = company + role + (description OR sourceUrl). This
-// covers: extension-captured jobs (have sourceUrl, sometimes description),
-// and manually typed jobs where the user pasted a description.
+// Bridges the tracker (TrackedJob) or direct admin/user capture into the engine
+// `jobs` table so visibility, dedup, and matching operate consistently across
+// manual, email, and browser extension ingestion paths.
 
-const { ingestQueue } = require("../queue");
+const { ingestQueue, isQueueReady } = require("../queue");
+const queueUsable = (q) => (typeof isQueueReady === "function" ? isQueueReady(q) : Boolean(q && (!q.opts?.connection || q.opts.connection.status === "ready")));
 const { contentHash } = require("./textUtils");
-const { normalizeOrigin } = require("./visibility");
+const { resolveJobOwnership, isAdminRole } = require("./visibility");
+const prisma = require("../lib/prisma");
 
 function hasEnoughDataToBridge(trackedJob) {
-  return Boolean(
-    trackedJob.company &&
-      trackedJob.role &&
-      (trackedJob.description || trackedJob.sourceUrl)
-  );
+  return Boolean(trackedJob && trackedJob.company && trackedJob.role);
 }
 
 /**
- * Enqueues a TrackedJob for engine ingestion (dedup + insert into `jobs` +
- * enqueue for matching). Fire-and-forget from the caller's perspective —
- * the ingest worker does the actual DB write, same as the extension/scraper
- * paths, so a slow ingest never blocks the manual-job HTTP response.
- *
- * Returns the queued BullMQ job, or null if there wasn't enough data to
- * bridge (which is a normal, expected outcome, not an error).
+ * Enqueues (or synchronously ingests when Redis is offline / admin-created) a job into
+ * the canonical `jobs` table with strict role-based ownership & visibility.
  */
-async function bridgeTrackedJobToEngine(trackedJob) {
+async function bridgeTrackedJobToEngine(trackedJob, { role = "user", forceSync = false } = {}) {
   if (!hasEnoughDataToBridge(trackedJob)) return null;
-  // Applied from the GLOBAL catalog: already linked to the shared job. Never copy it into
-  // a second (private) engine row.
+  // Applied from an existing catalog row: never copy it into a second engine row.
   if (trackedJob.engineJobId) return null;
   if (!trackedJob.userId) return null;
 
-  // A tracked job is ALWAYS private to its owner: origin is manual / gmail / extension, never a
-  // global source (the website the extension captured it from is kept as `platform` only).
-  const { origin } = normalizeOrigin(trackedJob.sourceName, trackedJob.platform);
+  const ownership = resolveJobOwnership({
+    userId: trackedJob.userId,
+    role,
+    sourceName: trackedJob.sourceName,
+    platform: trackedJob.platform,
+    isDiscovery: false,
+  });
 
   const payload = {
     title: trackedJob.role,
     company: trackedJob.company,
     description: trackedJob.description || "",
     location: trackedJob.location || null,
-    remoteType: null,
+    remoteType: trackedJob.remoteType || null,
+    experienceLevel: trackedJob.experienceLevel || null,
+    jobType: trackedJob.jobType || null,
     salaryText: trackedJob.salaryText || null,
     skills: trackedJob.skills || [],
-    sourceName: origin,
+    sourceName: ownership.sourceName,
+    sourceType: ownership.sourceType,
+    platform: ownership.platform,
     sourceUrl:
       trackedJob.sourceUrl ||
-      // The engine's `jobs.source_url` column is NOT NULL. Hand-typed
-      // manual jobs legitimately have no URL, so synthesize a stable,
-      // clearly-labeled placeholder instead of silently dropping the
-      // bridge (or lying about where it came from).
       `internal://manual-tracked-job/${trackedJob.id}`,
-    externalJobId: trackedJob.externalJobId || `tracked-job-${trackedJob.id}`,
+    externalJobId: trackedJob.externalJobId || (isAdminRole(role) ? null : `tracked-job-${trackedJob.id}`),
     postedAt: null,
-    // Not part of the engine `jobs` schema — ingestWorker reads this to
-    // write the resulting engine job id back onto tracked_jobs.engine_job_id
-    // once ingestion completes, so the Applied Jobs UI can show a match
-    // score for manually added rows.
     trackedJobId: trackedJob.id,
-    // Also not part of the `jobs` schema — ingestionService forwards this
-    // onto the matchQueue payload so matchWorker scores THIS user's
-    // profile (instead of fanning out over every profile, which is only
-    // needed for jobs nobody in particular submitted, like scrape/
-    // discovery results). See matchWorker.js.
-    ownerUserId: trackedJob.userId,
+    ownerUserId: ownership.ownerUserId,
+    createdByUserId: ownership.createdByUserId,
+    createdByRole: ownership.createdByRole,
+    visibility: ownership.visibility,
   };
 
-  const jobId = `ingest:${origin}:tracked-job:${trackedJob.id}:${contentHash(payload)}`;
+  if (!forceSync && queueUsable(ingestQueue)) {
+    const jobId = `ingest:${ownership.sourceName}:u${trackedJob.userId}:tracked-${trackedJob.id}:${contentHash(payload)}`;
+    return ingestQueue.add("ingest", payload, {
+      jobId,
+      attempts: 5,
+      backoff: { type: "exponential", delay: 2000 },
+      removeOnComplete: true,
+      removeOnFail: false,
+    });
+  }
 
-  return ingestQueue.add("ingest", payload, {
-    jobId,
-    attempts: 5,
-    backoff: { type: "exponential", delay: 2000 },
-    removeOnComplete: true,
-    removeOnFail: false,
-  });
+  // Synchronous fallback when Redis is offline or immediate visibility is needed (e.g. admin creation).
+  const { ingestJob } = require("./ingestionService");
+  const result = await ingestJob(payload);
+  const resolvedJobId = result.status === "duplicate" ? result.canonicalJobId : result.jobId;
+  if (trackedJob.id && resolvedJobId && prisma?.trackedJob?.updateMany) {
+    try {
+      await prisma.trackedJob.updateMany({
+        where: { id: Number(trackedJob.id), userId: Number(trackedJob.userId) },
+        data: { engineJobId: BigInt(resolvedJobId) },
+      });
+    } catch (err) {
+      console.warn("[engineBridge] could not link trackedJob:", err?.message);
+    }
+  }
+  return { id: `sync-${resolvedJobId || "ok"}`, result };
 }
 
 module.exports = { bridgeTrackedJobToEngine, hasEnoughDataToBridge };

@@ -57,6 +57,9 @@ async function updateScrapeRunIfExists(scrapeRunId, data) {
 }
 
 async function runDiscovery({ scrapeRunId, query, location, sources, limit }) {
+  const runMeta = await prisma.scrapeRun.findUnique({ where: { id: scrapeRunId }, select: { userId: true } }).catch(() => null);
+  const adminUserId = runMeta?.userId || null;
+
   const stillExists = await updateScrapeRunIfExists(scrapeRunId, {
     status: "running",
     startedAt: new Date(),
@@ -89,7 +92,15 @@ async function runDiscovery({ scrapeRunId, query, location, sources, limit }) {
 
       for (const job of outcome.jobs || []) {
         try {
-          const r = await ingestJob({ ...job, sourceName });
+          const r = await ingestJob({
+            ...job,
+            sourceName,
+            createdByUserId: adminUserId,
+            createdByRole: "ADMIN",
+            visibility: "GLOBAL",
+            sourceType: "DISCOVERY",
+            platform: sourceName,
+          });
           if (r.status === "new") ingested += 1;
         } catch (err) {
           console.error(`[jobDiscovery] ingest failed for "${job.title}":`, err.message);

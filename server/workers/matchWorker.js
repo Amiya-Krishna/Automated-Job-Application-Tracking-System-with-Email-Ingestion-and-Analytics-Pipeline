@@ -58,16 +58,27 @@ const matchWorker = new Worker(
     const job = jobRows[0];
     if (!job) throw new Error(`Job ${jobId} not found`);
 
+    if (String(job.description || "").trim().length < 20) {
+      return { status: "skipped", reason: "insufficient_description", jobId };
+    }
+
     // OWNERSHIP comes from the job row (jobs.owner_user_id), never from the queue payload:
     // a private job is only ever scored against its owner's profile; a global job against
-    // every user's profile.
+    // every normal user's profile (admins do not store candidate profiles).
     const ownerUserId = job.owner_user_id || null;
 
     const profiles = ownerUserId
       ? (
-          await query("SELECT * FROM user_profile WHERE user_id = $1", [ownerUserId])
+          await query(
+            "SELECT up.* FROM user_profile up JOIN users u ON u.id = up.user_id WHERE up.user_id = $1 AND u.role = 'user'",
+            [ownerUserId],
+          )
         ).rows
-      : (await query("SELECT * FROM user_profile WHERE user_id IS NOT NULL")).rows;
+      : (
+          await query(
+            "SELECT up.* FROM user_profile up JOIN users u ON u.id = up.user_id WHERE up.user_id IS NOT NULL AND u.role = 'user'",
+          )
+        ).rows;
 
     if (!profiles.length) {
       // Not an error — a user who hasn't filled in their profile yet just
@@ -80,7 +91,7 @@ const matchWorker = new Worker(
 
     // Small recent-corpus sample so TF-IDF's IDF reflects real term rarity.
     const { rows: corpusRows } = await query(
-      "SELECT description FROM jobs WHERE id != $1 AND (owner_user_id IS NULL OR owner_user_id = $2::int) ORDER BY scraped_at DESC LIMIT 200",
+      "SELECT description FROM jobs WHERE id != $1 AND length(trim(description)) >= 20 AND (owner_user_id IS NULL OR owner_user_id = $2::int) ORDER BY scraped_at DESC LIMIT 200",
       [jobId, ownerUserId],
     );
     const corpus = corpusRows.map((r) => r.description);
