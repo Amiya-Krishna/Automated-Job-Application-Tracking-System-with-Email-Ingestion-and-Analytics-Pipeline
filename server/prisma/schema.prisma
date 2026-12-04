@@ -4,7 +4,6 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 /// ----------------------
@@ -43,7 +42,14 @@ model User {
   notificationPref   NotificationPreference?
   notificationLogs   NotificationLog[]
   notifications      Notification[]
-  ownedJobs          jobs[]
+  ownedJobs          jobs[]                  @relation("JobOwner")
+  createdJobs        jobs[]                  @relation("JobCreator")
+  savedJobs          SavedJob[]
+  jobNotes           JobNote[]
+  jobReminders       JobReminder[]
+  applicationHistory ApplicationHistory[]
+  savedJobFilters    SavedJobFilter[]
+  systemActivities   SystemActivity[]
 
   @@map("users")
 }
@@ -79,17 +85,25 @@ model TrackedJob {
   // `jobs` table (see server/services/engineBridge.js), once enough data
   // exists to enqueue it for matching. Null until that happens.
   engineJobId      BigInt?   @map("engine_job_id")
+  visibility       String    @default("PRIVATE") @db.VarChar(10)
+  createdByRole    String    @default("USER") @map("created_by_role") @db.VarChar(10)
+  experienceLevel  String?   @map("experience_level") @db.VarChar(40)
+  jobType          String?   @map("job_type") @db.VarChar(40)
+  remoteType       String?   @map("remote_type") @db.VarChar(20)
   createdAt        DateTime? @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime? @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobNotes         JobNote[]
+  jobReminders     JobReminder[]
+  history          ApplicationHistory[]
 
   @@index([userId, applicationDate(sort: Desc)], map: "idx_tracked_jobs_user_application_date")
   @@index([userId], map: "idx_tracked_jobs_user_id")
   // BUG FIX (Applied Jobs / Engine Job apply flow): applying to an Engine
   // Job (POST /api/applications/:jobId) needs to find-or-create exactly
   // one TrackedJob per (user, engine job) so repeated clicks are
-  // idempotent instead of stacking up duplicate rows. NULLs are exempt
+  // idempotent instead of stacking up duplicate rows. NULLS are exempt
   // from Postgres unique-constraint checks, so this only ever constrains
   // rows that ARE bridged to an engine job — manual jobs (engineJobId
   // null) are completely unaffected and can still have any number of
@@ -197,20 +211,35 @@ model jobs {
   posted_at        DateTime?      @db.Timestamptz(6)
   scraped_at       DateTime?      @default(now()) @db.Timestamptz(6)
   content_hash     String         @db.VarChar(64)
-  // NULL = global (admin-fetched) job; set = private job of that user. Kept consistent with
-  // job_sources.scope by a DB trigger.
-  owner_user_id    Int?
-  owner            User?          @relation(fields: [owner_user_id], references: [id], onDelete: Cascade)
-  applications     applications?
-  jobs             jobs?          @relation("jobsTojobs", fields: [canonical_job_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  other_jobs       jobs[]         @relation("jobsTojobs")
-  companies        companies?     @relation(fields: [company_id], references: [id], onUpdate: NoAction)
-  job_sources      job_sources?   @relation(fields: [source_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  match_scores     match_scores[]
+  // NULL = global (admin-created) job; set = private job of that user. Kept consistent with
+  // visibility and created_by_role by DB check constraints and trigger.
+  owner_user_id      Int?
+  created_by_user_id Int?
+  created_by_role    String         @default("ADMIN") @db.VarChar(10)
+  visibility         String         @default("GLOBAL") @db.VarChar(10)
+  source_type        String         @default("DISCOVERY") @db.VarChar(25)
+  platform           String?        @db.VarChar(50)
+  experience_level   String?        @db.VarChar(40)
+  job_type           String?        @db.VarChar(40)
+  owner              User?          @relation("JobOwner", fields: [owner_user_id], references: [id], onDelete: Cascade)
+  createdBy          User?          @relation("JobCreator", fields: [created_by_user_id], references: [id], onDelete: SetNull)
+  applications       applications?
+  jobs               jobs?          @relation("jobsTojobs", fields: [canonical_job_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  other_jobs         jobs[]         @relation("jobsTojobs")
+  companies          companies?     @relation(fields: [company_id], references: [id], onUpdate: NoAction)
+  job_sources        job_sources?   @relation(fields: [source_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  match_scores       match_scores[]
+  savedJobs          SavedJob[]
+  jobNotes           JobNote[]
+  jobReminders       JobReminder[]
 
   // Uniqueness of (source_id, external_job_id) is enforced by two PARTIAL unique indexes
   // (global rows / per-owner rows) created in migration 20261004000000, which Prisma cannot model.
   @@index([owner_user_id], map: "idx_jobs_owner_user")
+  @@index([created_by_user_id], map: "idx_jobs_created_by_user")
+  @@index([visibility], map: "idx_jobs_visibility")
+  @@index([created_by_role], map: "idx_jobs_created_by_role")
+  @@index([source_type], map: "idx_jobs_source_type")
   @@index([company_id, normalized_title], map: "idx_jobs_company_title")
   @@index([content_hash], map: "idx_jobs_content_hash")
   @@index([posted_at(sort: Desc)], map: "idx_jobs_posted_at")
@@ -554,4 +583,108 @@ model Notification {
 
   @@index([userId, createdAt(sort: Desc)], map: "idx_notifications_user_created")
   @@map("notifications")
+}
+
+/// Per-user job bookmarks (saved jobs). Saving a global job never affects other users.
+model SavedJob {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  jobId     BigInt   @map("job_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  jobs @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId], map: "uq_saved_jobs_user_job")
+  @@index([userId, createdAt(sort: Desc)], map: "idx_saved_jobs_user_created")
+  @@map("saved_jobs")
+}
+
+/// Per-user private notes attached to a visible job or tracked application.
+model JobNote {
+  id           Int      @id @default(autoincrement())
+  userId       Int      @map("user_id")
+  jobId        BigInt?  @map("job_id")
+  trackedJobId Int?     @map("tracked_job_id")
+  category     String   @default("general") @db.VarChar(30)
+  content      String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job        jobs?       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  trackedJob TrackedJob? @relation(fields: [trackedJobId], references: [id], onDelete: Cascade)
+
+  @@index([userId, jobId], map: "idx_job_notes_user_job")
+  @@index([userId, trackedJobId], map: "idx_job_notes_user_tracked")
+  @@map("job_notes")
+}
+
+/// Per-user follow-up and preparation reminders.
+model JobReminder {
+  id           Int       @id @default(autoincrement())
+  userId       Int       @map("user_id")
+  jobId        BigInt?   @map("job_id")
+  trackedJobId Int?      @map("tracked_job_id")
+  title        String    @db.VarChar(200)
+  type         String    @default("follow_up") @db.VarChar(30)
+  dueAt        DateTime  @map("due_at") @db.Timestamptz(6)
+  notes        String?
+  completedAt  DateTime? @map("completed_at") @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job        jobs?       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  trackedJob TrackedJob? @relation(fields: [trackedJobId], references: [id], onDelete: Cascade)
+
+  @@index([userId, dueAt], map: "idx_job_reminders_user_due")
+  @@map("job_reminders")
+}
+
+/// Per-user application status transition history.
+model ApplicationHistory {
+  id           Int      @id @default(autoincrement())
+  userId       Int      @map("user_id")
+  trackedJobId Int      @map("tracked_job_id")
+  fromStatus   String?  @map("from_status") @db.VarChar(50)
+  toStatus     String   @map("to_status") @db.VarChar(50)
+  note         String?
+  changedAt    DateTime @default(now()) @map("changed_at") @db.Timestamptz(6)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trackedJob TrackedJob @relation(fields: [trackedJobId], references: [id], onDelete: Cascade)
+
+  @@index([userId, trackedJobId, changedAt(sort: Desc)], map: "idx_app_history_user_job")
+  @@map("application_history")
+}
+
+/// Per-user saved search filter presets.
+model SavedJobFilter {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  name      String   @db.VarChar(80)
+  filters   Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_saved_job_filters_user")
+  @@map("saved_job_filters")
+}
+
+/// System-level activity log for Admin Overview telemetry (no private resume/application payloads).
+model SystemActivity {
+  id          Int      @id @default(autoincrement())
+  actorUserId Int?     @map("actor_user_id")
+  actorRole   String   @default("SYSTEM") @map("actor_role") @db.VarChar(15)
+  action      String   @db.VarChar(60)
+  targetType  String?  @map("target_type") @db.VarChar(40)
+  targetId    String?  @map("target_id") @db.VarChar(64)
+  summary     String   @db.VarChar(255)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)], map: "idx_system_activities_created")
+  @@map("system_activities")
 }

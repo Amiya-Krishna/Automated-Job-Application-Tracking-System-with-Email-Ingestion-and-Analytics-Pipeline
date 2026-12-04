@@ -106,7 +106,7 @@ test("migrations build an empty database that matches schema.prisma, idempotentl
     const rule = (tbl, col) => (fks.find((f) => f.tbl.replace(/"/g, "") === tbl && f.col === col) || {}).rule;
     for (const [tbl, col] of [["tracked_jobs", "user_id"], ["scrape_runs", "user_id"], ["user_profile", "user_id"], ["resumes", "user_id"], ["job_descriptions", "user_id"], ["resume_versions", "user_id"],
       ["tailoring_sessions", "user_id"], ["user_sessions", "user_id"], ["push_devices", "user_id"], ["notification_preferences", "user_id"], ["notification_log", "user_id"], ["notifications", "user_id"],
-      ["jobs", "owner_user_id"], ["match_scores", "profile_id"]]) {
+      ["jobs", "owner_user_id"], ["match_scores", "profile_id"], ["saved_jobs", "user_id"], ["job_notes", "user_id"], ["job_reminders", "user_id"], ["application_history", "user_id"], ["saved_job_filters", "user_id"]]) {
       assert.equal(rule(tbl, col), "c", `${tbl}.${col} must be ON DELETE CASCADE`);
     }
     for (const [tbl, col] of [["jobs", "company_id"], ["jobs", "source_id"], ["jobs", "canonical_job_id"]]) {
