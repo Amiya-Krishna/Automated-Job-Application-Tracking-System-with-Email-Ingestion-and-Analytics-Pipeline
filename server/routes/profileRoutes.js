@@ -1,18 +1,25 @@
 const router = require("express").Router();
 const prisma = require("../lib/prisma");
 const auth = require("../middleware/authMiddleware");
+const { isAdminRole } = require("../services/visibility");
 
-// SECURITY FIX (multi-user audit): this endpoint used to read/write
-// whichever single user_profile row existed in the whole database
-// (`findFirst({ orderBy: { id: "asc" } })`), so every logged-in user
-// shared one resume/skills/skill-weights and every job's match score was
-// silently computed against that one shared profile. Both routes below
-// now require `auth` and are scoped to `user_profile.user_id ===
-// req.user.id`, matching the schema fix in prisma/schema.prisma.
+// STRICT PRIVACY: Admin accounts must NOT store or expose candidate resume, skills,
+// or professional experience fields. Admins use GET/PATCH /api/admin/profile instead.
+function forbidAdminCandidateProfile(req, res) {
+  if (isAdminRole(req.user?.role)) {
+    res.status(403).json({
+      message: "Candidate profile and resume storage are not available for administrator accounts.",
+      code: "admin_no_candidate_profile",
+    });
+    return true;
+  }
+  return false;
+}
 
-// GET /api/profile — the authenticated user's own profile only.
+// GET /api/profile — the authenticated user's own candidate profile only.
 router.get("/", auth, async (req, res) => {
   try {
+    if (forbidAdminCandidateProfile(req, res)) return;
     const profile = await prisma.user_profile.findUnique({
       where: { user_id: req.user.id },
     });
@@ -33,6 +40,7 @@ router.get("/", auth, async (req, res) => {
 // POST /api/profile — upsert scoped to the authenticated user.
 router.post("/", auth, async (req, res) => {
   try {
+    if (forbidAdminCandidateProfile(req, res)) return;
     const {
       fullName,
       email,

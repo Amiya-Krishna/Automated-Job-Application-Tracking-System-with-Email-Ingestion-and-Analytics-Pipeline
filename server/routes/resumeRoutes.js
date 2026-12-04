@@ -72,6 +72,15 @@ function createResumeRouter({ repo, provider, service } = {}) {
   };
   const noStore = (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); };
   router.use(noStore);
+  router.use((req, res, next) => {
+    if (req.user && req.user.role === "admin") {
+      return res.status(403).json({
+        message: "Resume tailoring is not available for administrator accounts.",
+        code: "admin_no_resumes",
+      });
+    }
+    return next();
+  });
 
   // ---- the user's current original resume
   router.get("/current", readLimit, wrap(async (req, res) => { res.json(await svc.getCurrentResume(req.user.id)); }));
