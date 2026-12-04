@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api";
-import Navbar from "../components/Navbar";
+import AppShell from "../components/AppShell";
+import { useAuth } from "../context/AuthContext";
 import toast from "react-hot-toast";
 import { parseJobEmail } from "../utils/emailParser";
 import { getAccessToken } from "../utils/auth";
 
 function Integrations() {
+  const { isAdmin } = useAuth(false);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -149,7 +151,7 @@ function Integrations() {
         sourceName: "gmail",
         externalJobId: item.id || null,
       });
-      toast.success("Added to your pipeline");
+      toast.success(isAdmin ? "Published globally for all users" : "Added to your pipeline");
       setResults((prev) => prev.filter((r) => r.id !== item.id));
     } catch {
       toast.error("Failed to save");
@@ -159,15 +161,13 @@ function Integrations() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <Navbar />
-
+    <AppShell>
       <div className="mx-auto max-w-3xl px-4 py-10 sm:px-6 lg:px-8">
         <button
-          onClick={() => navigate("/dashboard")}
+          onClick={() => navigate(isAdmin ? "/admin" : "/dashboard")}
           className="mb-6 text-sm font-semibold text-slate-500 dark:text-slate-400 transition hover:text-slate-800 dark:hover:text-slate-200"
         >
-          ← Back to dashboard
+          ← Back to {isAdmin ? "Admin Overview" : "dashboard"}
         </button>
 
         <span className="inline-flex rounded-full bg-cyan-100 px-4 py-1 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-800">
@@ -177,9 +177,9 @@ function Integrations() {
           Connect Gmail
         </h1>
         <p className="mt-2 max-w-xl text-sm text-slate-600 dark:text-slate-300">
-          Scan your inbox for interview invites, offers, and rejections, and
-          add them to your pipeline in one click. TrackTrail only requests
-          read-only access and never stores your email content.
+          {isAdmin
+            ? "Scan your inbox for job postings and import them directly into the global job catalog visible to all users. Read-only access; email bodies are never stored."
+            : "Scan your inbox for interview invites, offers, and rejections, and add them to your private pipeline in one click. TrackTrail only requests read-only access and never stores your email content."}
         </p>
 
         <div className="mt-8 rounded-[28px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-sm sm:p-8">
@@ -268,7 +268,7 @@ function Integrations() {
                     disabled={savingId === item.id}
                     className="shrink-0 rounded-xl bg-slate-950 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
                   >
-                    {savingId === item.id ? "Adding..." : "Add to pipeline"}
+                    {savingId === item.id ? "Adding..." : isAdmin ? "Publish globally" : "Add to pipeline"}
                   </button>
                 </div>
               </div>
@@ -276,7 +276,7 @@ function Integrations() {
           </div>
         )}
       </div>
-    </div>
+    </AppShell>
   );
 }
 

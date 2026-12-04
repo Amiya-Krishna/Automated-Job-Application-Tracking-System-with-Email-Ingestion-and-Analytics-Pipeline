@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
-import Navbar from "../components/Navbar";
+import AppShell from "../components/AppShell";
 import { EmptyState, ErrorState, LoadingSkeleton } from "../components/StateViews";
 import { emitNotificationEvent } from "../services/notificationEvents";
 import {
@@ -277,8 +277,7 @@ function ResumeTailoring() {
   const acceptedCount = Object.values(decisions).filter((d) => d === "accepted").length;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <Navbar />
+    <AppShell>
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <span className="inline-flex rounded-full bg-cyan-100 dark:bg-cyan-950 px-4 py-1 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-800 dark:text-cyan-300">Resume Tailoring</span>
         <h1 className="mt-3 text-2xl font-black tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl">{jd?.title || version?.targetTitle || "Tailor your resume"}</h1>
@@ -480,7 +479,7 @@ function ResumeTailoring() {
           </>
         )}
       </div>
-    </div>
+    </AppShell>
   );
 }
 

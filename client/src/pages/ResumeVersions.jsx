@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import toast from "react-hot-toast";
-import Navbar from "../components/Navbar";
+import AppShell from "../components/AppShell";
 import { EmptyState, ErrorState, LoadingSkeleton } from "../components/StateViews";
 import { activateResume, deleteResume, downloadExport, downloadOriginalFile, listResumes, listVersions, uploadResume } from "../services/resumeApi";
 
@@ -69,8 +69,7 @@ function ResumeVersions() {
   const nameOf = (id) => resumes.find((r) => r.id === id)?.name;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <Navbar />
+    <AppShell>
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
         <span className="inline-flex rounded-full bg-cyan-100 dark:bg-cyan-950 px-4 py-1 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-800 dark:text-cyan-300">Resumes</span>
         <h1 className="mt-3 text-2xl font-black tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl">My Resumes</h1>
@@ -151,7 +150,7 @@ function ResumeVersions() {
           </>
         )}
       </div>
-    </div>
+    </AppShell>
   );
 }
 

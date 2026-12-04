@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../api";
-import Navbar from "../components/Navbar";
+import AppShell from "../components/AppShell";
 import toast from "react-hot-toast";
 
 const STATUS_STYLES = {
@@ -78,8 +78,7 @@ function EngineApplications() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <Navbar />
+    <AppShell>
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <span className="inline-flex rounded-full bg-cyan-100 px-4 py-1 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-800">
@@ -218,7 +217,7 @@ function EngineApplications() {
           </div>
         )}
       </div>
-    </div>
+    </AppShell>
   );
 }
 

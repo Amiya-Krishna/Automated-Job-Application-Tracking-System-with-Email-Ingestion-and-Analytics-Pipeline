@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import api from "../api";
-import Navbar from "../components/Navbar";
+import AppShell from "../components/AppShell";
 import toast from "react-hot-toast";
 import {
   BarChart,
@@ -58,8 +58,7 @@ function Analytics() {
   const counts = summary?.counts || {};
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <Navbar />
+    <AppShell>
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
@@ -200,7 +199,7 @@ function Analytics() {
           </div>
         </div>
       </div>
-    </div>
+    </AppShell>
   );
 }
 

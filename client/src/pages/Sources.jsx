@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import api from "../api";
-import Navbar from "../components/Navbar";
+import AppShell from "../components/AppShell";
 import { useAuth } from "../context/AuthContext";
 import toast from "react-hot-toast";
 import AdminDeleteButton from "../components/AdminDeleteButton";
@@ -71,8 +71,7 @@ function Sources() {
   useEffect(() => { load(); }, [load]);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <Navbar />
+    <AppShell>
       <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8">
         <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl">Sources</h1>
         <p className="mt-1 max-w-2xl text-sm text-slate-600 dark:text-slate-300">
@@ -105,7 +104,7 @@ function Sources() {
           )}
         </div>
       </div>
-    </div>
+    </AppShell>
   );
 }
 

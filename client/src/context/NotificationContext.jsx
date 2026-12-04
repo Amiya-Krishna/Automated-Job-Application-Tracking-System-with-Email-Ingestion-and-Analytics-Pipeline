@@ -32,12 +32,14 @@ function fromEvent(event) {
         to: `/edit-job/${event.trackedJobId}`,
       };
     case "application_status_changed": {
-      const kind = event.status === "Interview" ? "interview" : "application";
+      const isInterview = event.status === "Interview" || event.status === "Interview Scheduled";
+      const isOffer = event.status === "Offer" || event.status === "Offer Received";
+      const kind = isInterview ? "interview" : "application";
       const bodySuffix = event.interviewDate ? ` on ${event.interviewDate}` : "";
       const title =
-        event.status === "Interview"
+        isInterview
           ? "Interview scheduled"
-          : event.status === "Offer"
+          : isOffer
           ? "Offer received 🎉"
           : event.status === "Rejected"
           ? "Application update"
