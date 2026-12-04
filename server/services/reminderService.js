@@ -54,7 +54,7 @@ function buildReminders({ prefs, trackedJobs = [], topMatches = [], now = new Da
     const target = { pathname: "/application/[id]", params: { id: String(job.id) } };
     const label = `${clip(job.role, 60)} at ${clip(job.company, 60)}`;
 
-    if (p.interviewReminders && job.status === "Interview") {
+    if (p.interviewReminders && (job.status === "Interview" || job.status === "Interview Scheduled")) {
       const day = ymdOf(job.interviewDate);
       if (day) {
         const diff = dayNumber(day) - todayN;
@@ -115,7 +115,7 @@ async function runReminders({ prisma = require("../lib/prisma"), sendToUser = re
         const prefs = await prisma.notificationPreference.findUnique({ where: { userId } });
         if (prefs && !prefs.pushEnabled) continue;
         const trackedJobs = await prisma.trackedJob.findMany({
-          where: { userId, OR: [{ status: "Interview" }, { status: "Applied" }, { status: null }] },
+          where: { userId, OR: [{ status: "Interview" }, { status: "Interview Scheduled" }, { status: "Applied" }, { status: null }] },
           select: { id: true, company: true, role: true, status: true, interviewDate: true, applicationDate: true },
           take: 500,
         });

@@ -105,8 +105,8 @@ router.get("/funnel", async (req, res) => {
        tracked AS (
           SELECT
               count(*) AS applied,
-              count(*) FILTER (WHERE status = 'Interview') AS interview,
-              count(*) FILTER (WHERE status = 'Offer') AS offer
+              count(*) FILTER (WHERE status IN ('Interview', 'Interview Scheduled')) AS interview,
+              count(*) FILTER (WHERE status IN ('Offer', 'Offer Received')) AS offer
           FROM tracked_jobs
           WHERE user_id = $1
        )

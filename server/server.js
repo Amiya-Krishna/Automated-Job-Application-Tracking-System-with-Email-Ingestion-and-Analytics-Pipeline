@@ -119,6 +119,11 @@ app.use("/api/profile", auth, require("./routes/profileRoutes"));
 // AI resume tailoring: one central service used by web, mobile and the extension.
 app.use("/api/resume", auth, require("./routes/resumeRoutes").createResumeRouter());
 app.use("/api/companies", auth, require("./routes/companiesRoutes"));
+app.use("/api/bookmarks", auth, require("./routes/bookmarkRoutes"));
+app.use("/api/notes", auth, require("./routes/noteRoutes"));
+app.use("/api/reminders", auth, require("./routes/reminderRoutes"));
+app.use("/api/filters", auth, require("./routes/filterRoutes"));
+app.use("/api/dashboard", auth, require("./routes/dashboardRoutes"));
 // Sources: every signed-in account, role-aware INSIDE the router (users get Manual/Gmail/
 // Extension with their own data only; admins get the fetched global sources only).
 app.use("/api/sources", auth, require("./routes/sourcesRoutes"));

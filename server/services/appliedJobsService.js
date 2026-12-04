@@ -52,6 +52,28 @@ async function getAppliedJobsForUser(userId) {
     applications.map((a) => [String(a.job_id), a]),
   );
 
+  const trackedIds = trackedJobs.map((t) => t.id);
+  const [notesRows, remindersRows, historyRows] = await Promise.all([
+    trackedIds.length && prisma.jobNote && typeof prisma.jobNote.findMany === "function"
+      ? prisma.jobNote.findMany({ where: { userId, trackedJobId: { in: trackedIds } }, select: { trackedJobId: true } }).catch(() => [])
+      : Promise.resolve([]),
+    trackedIds.length && prisma.jobReminder && typeof prisma.jobReminder.findMany === "function"
+      ? prisma.jobReminder.findMany({ where: { userId, trackedJobId: { in: trackedIds }, completedAt: null }, select: { trackedJobId: true } }).catch(() => [])
+      : Promise.resolve([]),
+    trackedIds.length && prisma.applicationHistory && typeof prisma.applicationHistory.findMany === "function"
+      ? prisma.applicationHistory.findMany({ where: { userId, trackedJobId: { in: trackedIds } }, select: { trackedJobId: true } }).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const countBy = (rows) => {
+    const m = new Map();
+    for (const r of rows) m.set(r.trackedJobId, (m.get(r.trackedJobId) || 0) + 1);
+    return m;
+  };
+  const notesCountMap = countBy(notesRows);
+  const remindersCountMap = countBy(remindersRows);
+  const historyCountMap = countBy(historyRows);
+
   return trackedJobs.map((t) => {
     const engineJobIdStr = t.engineJobId ? String(t.engineJobId) : null;
     const engineApplication = engineJobIdStr
@@ -64,20 +86,24 @@ async function getAppliedJobsForUser(userId) {
       title: t.role,
       company: t.company,
       location: t.location || null,
+      remoteType: t.remoteType || null,
+      experienceLevel: t.experienceLevel || null,
+      jobType: t.jobType || null,
+      salaryText: t.salaryText || null,
       status: t.status || "Applied",
       source: t.sourceName || "manual",
+      platform: t.platform || null,
       appliedDate: t.applicationDate,
       interviewDate: t.interviewDate || null,
       notes: t.notes || null,
+      updatedAt: t.updatedAt || t.createdAt || null,
       matchScore: engineJobIdStr ? scoreByJobId.get(engineJobIdStr) ?? null : null,
       sourceUrl: t.sourceUrl || null,
       engineJobId: engineJobIdStr,
-      // Present only when this job has also entered the automated
-      // apply-engine pipeline (POST /api/applications/:jobId) — most
-      // TrackedJob rows won't have one, since that's a separate,
-      // opt-in automation flow, not something every tracked job goes
-      // through.
       engineApplicationStatus: engineApplication ? engineApplication.status : null,
+      notesCount: notesCountMap.get(t.id) || 0,
+      remindersCount: remindersCountMap.get(t.id) || 0,
+      historyCount: historyCountMap.get(t.id) || 0,
     };
   });
 }

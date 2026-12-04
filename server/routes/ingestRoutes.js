@@ -1,13 +1,14 @@
 const router = require("express").Router();
-const { ingestQueue } = require("../queue");
+const { ingestQueue, isQueueReady } = require("../queue");
+const queueUsable = (q) => (typeof isQueueReady === "function" ? isQueueReady(q) : Boolean(q && (!q.opts?.connection || q.opts.connection.status === "ready")));
 const { contentHash } = require("../services/textUtils");
-const { normalizeOrigin } = require("../services/visibility");
+const { resolveJobOwnership, isAdminRole } = require("../services/visibility");
 
-// User capture entrypoint (browser-extension "save job"). Mounted behind `auth` only, so it
-// can NEVER create global jobs: whatever sourceName the client sends, the job is private to
-// the authenticated user (origin manual/gmail/extension, see services/visibility.js).
-// Global jobs come only from the admin-only scrape/discovery paths, which call
-// ingestionService directly.
+// Capture entrypoint (browser-extension / email ingestion). Mounted behind `auth`,
+// so identity and role are ALWAYS derived from the authenticated database account
+// (`req.user.id`, `req.user.role`) — never trusted from request body fields:
+//  - ADMIN -> createdByRole='ADMIN', visibility='GLOBAL', ownerUserId=null
+//  - USER  -> createdByRole='USER',  visibility='PRIVATE', ownerUserId=req.user.id
 router.post("/", async (req, res) => {
   try {
     const {
@@ -16,11 +17,16 @@ router.post("/", async (req, res) => {
       description,
       location,
       remoteType,
+      experienceLevel,
+      jobType,
+      salaryText,
+      skills,
       sourceName,
+      platform,
       sourceUrl,
       externalJobId,
       postedAt,
-    } = req.body;
+    } = req.body || {};
     if (!title || !company || !description || !sourceName || !sourceUrl) {
       return res
         .status(400)
@@ -29,39 +35,68 @@ router.post("/", async (req, res) => {
             "title, company, description, sourceName, sourceUrl are required",
         });
     }
-    const { origin } = normalizeOrigin(sourceName === "gmail" ? "gmail" : "extension", sourceName);
+
+    const normalizedSourceInput = String(sourceName).toLowerCase() === "gmail" ? "gmail" : "extension";
+    const ownership = resolveJobOwnership({
+      userId: req.user.id,
+      role: req.user.role,
+      sourceName: normalizedSourceInput === "gmail" ? "gmail" : "extension",
+      platform: platform || (normalizedSourceInput === "gmail" ? null : sourceName),
+      isDiscovery: false,
+    });
+
     const payload = {
       title,
       company,
       description,
       location,
       remoteType,
-      sourceName: origin,
-      ownerUserId: req.user.id,
+      experienceLevel,
+      jobType,
+      salaryText,
+      skills,
+      sourceName: ownership.sourceName,
+      sourceType: ownership.sourceType,
+      platform: ownership.platform,
+      ownerUserId: ownership.ownerUserId,
+      createdByUserId: ownership.createdByUserId,
+      createdByRole: ownership.createdByRole,
+      visibility: ownership.visibility,
       sourceUrl,
       externalJobId,
       postedAt,
     };
 
-    const jobId = externalJobId
-      ? `ingest:${origin}:u${req.user.id}:${externalJobId}`
-      : `ingest:${origin}:u${req.user.id}:${contentHash(payload)}`;
+    if (queueUsable(ingestQueue)) {
+      const scopeTag = isAdminRole(req.user.role) ? "global" : `u${req.user.id}`;
+      const jobId = externalJobId
+        ? `ingest:${ownership.sourceName}:${scopeTag}:${externalJobId}`
+        : `ingest:${ownership.sourceName}:${scopeTag}:${contentHash(payload)}`;
 
-    // Why: enqueueing here keeps HTTP latency stable. The worker does the
-    // database writes, dedup checks, and downstream matching after the
-    // request returns.
-    const job = await ingestQueue.add("ingest", payload, {
-      jobId,
-      attempts: 5,
-      backoff: { type: "exponential", delay: 2000 },
-      removeOnComplete: true,
-      removeOnFail: false,
-    });
+      const job = await ingestQueue.add("ingest", payload, {
+        jobId,
+        attempts: 5,
+        backoff: { type: "exponential", delay: 2000 },
+        removeOnComplete: true,
+        removeOnFail: false,
+      });
 
-    res.status(202).json({
-      status: "queued",
-      queue: "ingest",
-      jobId: job.id,
+      return res.status(202).json({
+        status: "queued",
+        queue: "ingest",
+        jobId: job.id,
+        visibility: ownership.visibility,
+        createdByRole: ownership.createdByRole,
+      });
+    }
+
+    const { ingestJob } = require("../services/ingestionService");
+    const result = await ingestJob(payload);
+    return res.status(201).json({
+      status: result.status,
+      jobId: result.jobId || result.canonicalJobId,
+      visibility: ownership.visibility,
+      createdByRole: ownership.createdByRole,
     });
   } catch (err) {
     console.error("[ingestRoutes]", err);

@@ -16,6 +16,7 @@ const {
 const prisma = require("../lib/prisma");
 const { buildGmailQuery, filterJobEmails } = require("../services/emailRelevance");
 const { normalizeJobUrl } = require("../services/jobUrl");
+const { isAdminRole } = require("../services/visibility");
 
 // MOBILE OAUTH (Phase 3 addition): unlike the browser extension, there is
 // no single fixed redirect URL for mobile — a standalone/dev-client build
@@ -251,6 +252,38 @@ router.post("/import", auth, async (req, res) => {
       return res.status(400).json({ message: "company and role are required" });
     }
 
+    // Admin email ingestion creates GLOBAL jobs visible to all users.
+    if (isAdminRole(req.user.role)) {
+      const { ingestJob } = require("../services/ingestionService");
+      const result = await ingestJob({
+        title: String(body.role).slice(0, 255),
+        company: String(body.company).slice(0, 255),
+        description: typeof body.description === "string" ? body.description : "",
+        location: body.location || null,
+        sourceName: "gmail",
+        sourceType: "EMAIL",
+        sourceUrl: normalizeJobUrl(body.sourceUrl) || `internal://gmail-admin/${body.messageId || Date.now()}`,
+        externalJobId: body.messageId ? String(body.messageId) : null,
+        postedAt: body.applicationDate ? new Date(body.applicationDate) : new Date(),
+        ownerUserId: null,
+        createdByUserId: req.user.id,
+        createdByRole: "ADMIN",
+        visibility: "GLOBAL",
+      });
+      const resolvedId = result.status === "duplicate" ? result.canonicalJobId : result.jobId;
+      return res.status(result.status === "duplicate" ? 200 : 201).json({
+        id: Number(resolvedId),
+        engineJobId: String(resolvedId),
+        company: String(body.company).slice(0, 255),
+        role: String(body.role).slice(0, 255),
+        sourceName: "gmail",
+        sourceType: "EMAIL",
+        visibility: "GLOBAL",
+        createdByRole: "ADMIN",
+        duplicate: result.status === "duplicate",
+      });
+    }
+
     if (body.messageId) {
       const existing = await prisma.trackedJob.findFirst({
         where: { userId: req.user.id, sourceName: "gmail", externalJobId: String(body.messageId) },
@@ -281,11 +314,13 @@ router.post("/import", auth, async (req, res) => {
         externalJobId: body.messageId ? String(body.messageId) : null,
         description: body.description || null,
         location: body.location || null,
+        visibility: "PRIVATE",
+        createdByRole: "USER",
       },
     });
 
     try {
-      await bridgeTrackedJobToEngine(job);
+      await bridgeTrackedJobToEngine(job, { role: "user" });
     } catch (bridgeErr) {
       console.warn("[gmailRoutes] engine bridge failed for imported job:", bridgeErr.message);
     }

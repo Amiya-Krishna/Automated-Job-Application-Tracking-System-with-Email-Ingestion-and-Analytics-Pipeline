@@ -46,26 +46,26 @@ WITH scoped AS (
 )
 SELECT
     count(*)::int AS total_applications,
-    count(*) FILTER (WHERE status IN ('Interview', 'Offer', 'Rejected'))::int AS responses,
-    count(*) FILTER (WHERE status = 'Interview')::int AS interviews,
-    count(*) FILTER (WHERE status = 'Offer')::int AS offers,
+    count(*) FILTER (WHERE status IN ('Interview', 'Interview Scheduled', 'Assessment', 'Offer', 'Offer Received', 'Rejected'))::int AS responses,
+    count(*) FILTER (WHERE status IN ('Interview', 'Interview Scheduled'))::int AS interviews,
+    count(*) FILTER (WHERE status IN ('Offer', 'Offer Received'))::int AS offers,
     round(
-      count(*) FILTER (WHERE status IN ('Interview', 'Offer', 'Rejected'))::numeric
+      count(*) FILTER (WHERE status IN ('Interview', 'Interview Scheduled', 'Assessment', 'Offer', 'Offer Received', 'Rejected'))::numeric
       / NULLIF(count(*), 0) * 100,
       1
     ) AS response_rate_pct,
     round(
-      count(*) FILTER (WHERE status = 'Interview')::numeric
+      count(*) FILTER (WHERE status IN ('Interview', 'Interview Scheduled'))::numeric
       / NULLIF(count(*), 0) * 100,
       1
     ) AS applied_to_interview_pct,
     round(
-      count(*) FILTER (WHERE status = 'Offer')::numeric
-      / NULLIF(count(*) FILTER (WHERE status = 'Interview'), 0) * 100,
+      count(*) FILTER (WHERE status IN ('Offer', 'Offer Received'))::numeric
+      / NULLIF(count(*) FILTER (WHERE status IN ('Interview', 'Interview Scheduled')), 0) * 100,
       1
     ) AS interview_to_offer_pct,
     round(
-      count(*) FILTER (WHERE status = 'Offer')::numeric
+      count(*) FILTER (WHERE status IN ('Offer', 'Offer Received'))::numeric
       / NULLIF(count(*), 0) * 100,
       1
     ) AS applied_to_offer_pct

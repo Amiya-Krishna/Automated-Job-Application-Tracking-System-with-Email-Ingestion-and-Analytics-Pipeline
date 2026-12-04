@@ -4,11 +4,22 @@ const prisma = require("../lib/prisma");
 const { bridgeTrackedJobToEngine } = require("../services/engineBridge");
 const { getAppliedJobsForUser } = require("../services/appliedJobsService");
 const { normalizeJobUrl } = require("../services/jobUrl");
-const { normalizeOrigin } = require("../services/visibility");
+const { resolveJobOwnership, isAdminRole, visibleJobsWhere } = require("../services/visibility");
 const { ensureCompany } = require("../services/companyService");
+const { logSystemActivity } = require("../services/systemActivityService");
 
-// Optional structured details (salary/stipend text, skills) - clamped so a bad value
-// can never fail a save.
+const TRACKED_STATUSES = [
+  "Interested",
+  "Applied",
+  "Interview Scheduled",
+  "Interview",
+  "Assessment",
+  "Offer Received",
+  "Offer",
+  "Rejected",
+  "Withdrawn",
+];
+
 function cleanSalary(v) {
   return typeof v === "string" && v.trim() ? v.trim().slice(0, 255) : null;
 }
@@ -16,43 +27,66 @@ function cleanSkills(v) {
   if (!Array.isArray(v)) return [];
   return [...new Set(v.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().slice(0, 60)))].slice(0, 30);
 }
+function cleanOptStr(v, max = 40) {
+  return typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null;
+}
+function normalizeStatus(v, fallback = "Applied") {
+  if (typeof v !== "string" || !v.trim()) return fallback;
+  const trimmed = v.trim();
+  const match = TRACKED_STATUSES.find((s) => s.toLowerCase() === trimmed.toLowerCase());
+  return match || trimmed.slice(0, 50);
+}
 
-// Fields a client may change through PUT /api/jobs/:id. Anything else (userId,
-// engineJobId, createdAt, sourceName/platform = the immutable origin, ...) is ignored rather
-// than written.
-const UPDATABLE = ["company", "role", "status", "interviewDate", "notes", "applicationDate", "sourceUrl", "externalJobId", "description", "location", "salaryText", "skills"];
+const UPDATABLE = [
+  "company",
+  "role",
+  "status",
+  "interviewDate",
+  "notes",
+  "applicationDate",
+  "sourceUrl",
+  "externalJobId",
+  "description",
+  "location",
+  "salaryText",
+  "skills",
+  "experienceLevel",
+  "jobType",
+  "remoteType",
+];
 
-// tracked_jobs.interview_date is a String? column (VarChar(50)), not a
-// Date. Previously the client sent an ISO string and this route did
-// `new Date(req.body.interviewDate)`, which Prisma then rejected/coerced
-// unpredictably against a String column. Store exactly what was sent
-// (already an ISO "yyyy-mm-dd" string from the client's <input type=date>)
-// instead of re-parsing it into a Date object.
 function normalizeInterviewDate(value) {
   if (!value) return null;
   if (typeof value === "string") return value;
-  // Defensive: if something upstream ever does send a Date/number, coerce
-  // to an ISO date string rather than letting Prisma choke on a Date
-  // object going into a String column.
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
 }
 
-// CREATE JOB
-//
-// Dedup note: this endpoint is hit by the manual "Add Job" form AND by the
-// browser extension's "Save to TrackTrail" button, which can legitimately
-// fire more than once for the same posting (double-click, re-visiting a
-// tab, SPA re-render re-triggering a click handler). Rather than build a
-// second, extension-specific duplicate system, we check for an existing
-// TrackedJob for this user matching on the same identity signals the
-// engine's own dedup (dedupService.js) prefers: externalJobId scoped to
-// sourceName first (most precise), then sourceUrl, then normalized
-// company+role. A match returns the existing row instead of creating a
-// new one, so repeated clicks are idempotent.
+async function recordHistory({ userId, trackedJobId, fromStatus = null, toStatus, note = null }) {
+  try {
+    if (!prisma.applicationHistory || typeof prisma.applicationHistory.create !== "function") return;
+    await prisma.applicationHistory.create({
+      data: {
+        userId,
+        trackedJobId,
+        fromStatus,
+        toStatus: toStatus || "Applied",
+        note: note ? String(note).slice(0, 1000) : null,
+      },
+    });
+  } catch (err) {
+    console.warn("[jobRoutes] history write skipped:", err?.message);
+  }
+}
+
 async function findExistingTrackedJob(userId, body) {
   const { externalJobId, sourceUrl, company, role } = body;
-  const sourceName = normalizeOrigin(body.sourceName, body.platform).origin;
+  const sourceName = resolveJobOwnership({
+    userId,
+    role: "user",
+    sourceName: body.sourceName,
+    platform: body.platform,
+  }).sourceName;
 
   if (sourceName && externalJobId) {
     const byExternalId = await prisma.trackedJob.findFirst({
@@ -82,24 +116,74 @@ async function findExistingTrackedJob(userId, body) {
   return null;
 }
 
+// CREATE JOB (Role-aware: ADMIN -> GLOBAL job in `jobs`; USER -> PRIVATE TrackedJob + PRIVATE `jobs`)
 router.post("/", auth, async (req, res) => {
   try {
     if (!req.body.company || !req.body.role) {
       return res.status(400).json({ message: "company and role are required" });
     }
-    // Validate/clean the posting link once, up front: an invalid, non-http(s) or
-    // over-long value is stored as null instead of failing the whole save.
     req.body.sourceUrl = normalizeJobUrl(req.body.sourceUrl);
-    // ORIGIN is decided here, not trusted from the client: a saved job is always the user's
-    // PRIVATE manual / gmail / extension job. A website name (linkedin, indeed, ...) sent by
-    // the extension is only the platform it was captured on.
-    const { origin, platform } = normalizeOrigin(req.body.sourceName, req.body.platform);
+    const role = req.user.role === "admin" ? "admin" : "user";
+    const ownership = resolveJobOwnership({
+      userId: req.user.id,
+      role,
+      sourceName: req.body.sourceName,
+      platform: req.body.platform,
+    });
 
+    // ADMIN-CREATED JOB -> ALWAYS GLOBAL, visible to every user regardless of source (manual/email/extension).
+    if (isAdminRole(role)) {
+      const { ingestJob } = require("../services/ingestionService");
+      const result = await ingestJob({
+        title: String(req.body.role).trim().slice(0, 255),
+        company: String(req.body.company).trim().slice(0, 255),
+        description: typeof req.body.description === "string" ? req.body.description : "",
+        location: cleanOptStr(req.body.location, 255),
+        remoteType: cleanOptStr(req.body.remoteType, 20),
+        experienceLevel: cleanOptStr(req.body.experienceLevel, 40),
+        jobType: cleanOptStr(req.body.jobType, 40),
+        salaryText: cleanSalary(req.body.salaryText),
+        skills: cleanSkills(req.body.skills),
+        sourceName: ownership.sourceName,
+        sourceType: ownership.sourceType,
+        platform: ownership.platform,
+        sourceUrl: req.body.sourceUrl || `internal://admin-job/${Date.now()}`,
+        externalJobId: req.body.externalJobId ? String(req.body.externalJobId).slice(0, 255) : null,
+        postedAt: req.body.postedAt || new Date(),
+        ownerUserId: null,
+        createdByUserId: req.user.id,
+        createdByRole: "ADMIN",
+        visibility: "GLOBAL",
+      });
+
+      const resolvedId = result.status === "duplicate" ? result.canonicalJobId : result.jobId;
+      const statusCode = result.status === "duplicate" ? 200 : 201;
+      return res.status(statusCode).json({
+        id: Number(resolvedId),
+        engineJobId: String(resolvedId),
+        company: String(req.body.company).trim(),
+        role: String(req.body.role).trim(),
+        title: String(req.body.role).trim(),
+        location: cleanOptStr(req.body.location, 255),
+        remoteType: cleanOptStr(req.body.remoteType, 20),
+        experienceLevel: cleanOptStr(req.body.experienceLevel, 40),
+        jobType: cleanOptStr(req.body.jobType, 40),
+        salaryText: cleanSalary(req.body.salaryText),
+        skills: cleanSkills(req.body.skills),
+        sourceName: ownership.sourceName,
+        sourceType: ownership.sourceType,
+        platform: ownership.platform,
+        sourceUrl: req.body.sourceUrl || null,
+        visibility: "GLOBAL",
+        createdByRole: "ADMIN",
+        createdByUserId: req.user.id,
+        duplicate: result.status === "duplicate",
+      });
+    }
+
+    // USER-CREATED JOB -> ALWAYS PRIVATE to req.user.id.
     const existing = await findExistingTrackedJob(req.user.id, req.body);
     if (existing) {
-      // Never fail the save, and never silently drop newly-captured
-      // metadata (e.g. the extension found a description this time that
-      // it didn't the first time) — merge it in, then re-bridge.
       const merged = await prisma.trackedJob.update({
         where: { id: existing.id },
         data: {
@@ -109,51 +193,59 @@ router.post("/", auth, async (req, res) => {
           externalJobId: existing.externalJobId || req.body.externalJobId || null,
           salaryText: existing.salaryText || cleanSalary(req.body.salaryText),
           skills: existing.skills && existing.skills.length ? existing.skills : cleanSkills(req.body.skills),
+          experienceLevel: existing.experienceLevel || cleanOptStr(req.body.experienceLevel, 40),
+          jobType: existing.jobType || cleanOptStr(req.body.jobType, 40),
+          remoteType: existing.remoteType || cleanOptStr(req.body.remoteType, 20),
         },
       });
       try {
-        await bridgeTrackedJobToEngine(merged);
+        await bridgeTrackedJobToEngine(merged, { role: "user" });
       } catch (bridgeErr) {
         console.warn("[jobRoutes] engine bridge failed for duplicate job:", bridgeErr.message);
       }
       return res.status(200).json({ ...merged, duplicate: true });
     }
 
+    const initialStatus = normalizeStatus(req.body.status, "Applied");
     const job = await prisma.trackedJob.create({
       data: {
         userId: req.user.id,
         company: req.body.company,
         role: req.body.role,
-        status: req.body.status,
+        status: initialStatus,
         interviewDate: normalizeInterviewDate(req.body.interviewDate),
         notes: req.body.notes,
         applicationDate: req.body.applicationDate
           ? new Date(req.body.applicationDate)
           : new Date(),
-        // duplicateStrategy was written here before but isn't a column on
-        // TrackedJob in schema.prisma — every create silently depended on
-        // Prisma ignoring it (or errored, depending on client version).
-        // Removed. Dedup now happens above via findExistingTrackedJob();
-        // engine-side dedup for the bridged jobs row happens in
-        // dedupService.js.
-        sourceName: origin,
-        platform,
+        sourceName: ownership.sourceName,
+        platform: ownership.platform,
         sourceUrl: req.body.sourceUrl || null,
         externalJobId: req.body.externalJobId || null,
         description: req.body.description || null,
         location: req.body.location || null,
         salaryText: cleanSalary(req.body.salaryText),
         skills: cleanSkills(req.body.skills),
+        visibility: "PRIVATE",
+        createdByRole: "USER",
+        experienceLevel: cleanOptStr(req.body.experienceLevel, 40),
+        jobType: cleanOptStr(req.body.jobType, 40),
+        remoteType: cleanOptStr(req.body.remoteType, 20),
       },
+    });
+
+    await recordHistory({
+      userId: req.user.id,
+      trackedJobId: job.id,
+      fromStatus: null,
+      toStatus: initialStatus,
+      note: `Created via ${ownership.sourceName}`,
     });
 
     try { await ensureCompany(job.company); } catch (e) { console.warn("[jobRoutes] ensureCompany failed:", e.message); }
 
-    // Best-effort bridge into the engine so this job can be matched
-    // against the user's profile like any scraped/extension-saved job.
-    // Never let a bridge failure fail the manual-add request itself.
     try {
-      await bridgeTrackedJobToEngine(job);
+      await bridgeTrackedJobToEngine(job, { role: "user" });
     } catch (bridgeErr) {
       console.warn("[jobRoutes] engine bridge failed for new job:", bridgeErr.message);
     }
@@ -164,7 +256,110 @@ router.post("/", auth, async (req, res) => {
   }
 });
 
-// GET ALL JOBS
+// TRACK AN EXISTING VISIBLE JOB (User Panel: track a global or own private job without queueing Playwright)
+router.post("/track/:jobId", auth, async (req, res) => {
+  try {
+    if (isAdminRole(req.user.role)) {
+      return res.status(403).json({ message: "Application tracking is only available for user accounts." });
+    }
+    const jobId = Number(req.params.jobId);
+    if (!Number.isInteger(jobId) || jobId < 1) {
+      return res.status(400).json({ message: "Invalid job id" });
+    }
+    const job = await prisma.jobs.findFirst({
+      where: { AND: [{ id: BigInt(jobId) }, visibleJobsWhere(req.user.id, req.user.role)] },
+      include: {
+        companies: { select: { name: true } },
+        job_sources: { select: { name: true } },
+      },
+    });
+    if (!job) {
+      return res.status(404).json({ message: "Job not found" });
+    }
+
+    const nextStatus = normalizeStatus(req.body?.status, "Interested");
+    const nextNotes = typeof req.body?.notes === "string" ? req.body.notes : undefined;
+    const nextInterviewDate = "interviewDate" in (req.body || {}) ? normalizeInterviewDate(req.body.interviewDate) : undefined;
+    const nextAppDate = req.body?.applicationDate ? new Date(req.body.applicationDate) : undefined;
+
+    let trackedJob = await prisma.trackedJob.findFirst({
+      where: { userId: req.user.id, engineJobId: BigInt(jobId) },
+    });
+
+    if (trackedJob) {
+      const prevStatus = trackedJob.status;
+      trackedJob = await prisma.trackedJob.update({
+        where: { id: trackedJob.id },
+        data: {
+          status: nextStatus,
+          ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
+          ...(nextInterviewDate !== undefined ? { interviewDate: nextInterviewDate } : {}),
+          ...(nextAppDate && !Number.isNaN(nextAppDate.getTime()) ? { applicationDate: nextAppDate } : {}),
+          updatedAt: new Date(),
+        },
+      });
+      if (prevStatus !== nextStatus || nextNotes) {
+        await recordHistory({
+          userId: req.user.id,
+          trackedJobId: trackedJob.id,
+          fromStatus: prevStatus,
+          toStatus: nextStatus,
+          note: nextNotes || null,
+        });
+      }
+      return res.status(200).json({ data: trackedJob });
+    }
+
+    trackedJob = await prisma.trackedJob.create({
+      data: {
+        userId: req.user.id,
+        company: job.companies?.name || "Unknown company",
+        role: job.title,
+        status: nextStatus,
+        interviewDate: nextInterviewDate || null,
+        notes: nextNotes || null,
+        applicationDate: nextAppDate && !Number.isNaN(nextAppDate.getTime()) ? nextAppDate : new Date(),
+        sourceName: job.job_sources?.name || "engine",
+        platform: job.platform || null,
+        sourceUrl: job.source_url,
+        externalJobId: job.external_job_id,
+        description: job.description,
+        location: job.location,
+        salaryText: job.salary_text || null,
+        skills: job.skills || [],
+        experienceLevel: job.experience_level || null,
+        jobType: job.job_type || null,
+        remoteType: job.remote_type || null,
+        engineJobId: BigInt(jobId),
+        visibility: "PRIVATE",
+        createdByRole: "USER",
+      },
+    });
+
+    await recordHistory({
+      userId: req.user.id,
+      trackedJobId: trackedJob.id,
+      fromStatus: null,
+      toStatus: nextStatus,
+      note: "Tracked from job feed",
+    });
+
+    await logSystemActivity({
+      actorUserId: req.user.id,
+      actorRole: "USER",
+      action: "application_tracked",
+      targetType: "tracked_job",
+      targetId: String(trackedJob.id),
+      summary: `User tracked "${trackedJob.role}" at ${trackedJob.company} as ${nextStatus}`,
+    });
+
+    res.status(201).json({ data: trackedJob });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// GET ALL JOBS (User's own tracked applications)
 router.get("/", auth, async (req, res) => {
   try {
     const jobs = await prisma.trackedJob.findMany({
@@ -179,11 +374,6 @@ router.get("/", auth, async (req, res) => {
 });
 
 // GET UNIFIED APPLIED JOBS
-//
-// Normalizes manual/extension/gmail (all in tracked_jobs) plus, where
-// applicable, the automated apply-engine's own status, into one shape.
-// See appliedJobsService.js for exactly how these are merged (never a
-// blind UNION, never a duplicate row per job).
 router.get("/applied", auth, async (req, res) => {
   try {
     const jobs = await getAppliedJobsForUser(req.user.id);
@@ -193,14 +383,56 @@ router.get("/applied", auth, async (req, res) => {
   }
 });
 
+// GET APPLICATION HISTORY FOR A TRACKED JOB
+router.get("/:id/history", auth, async (req, res) => {
+  try {
+    const trackedId = Number(req.params.id);
+    if (!Number.isInteger(trackedId) || trackedId < 1) {
+      return res.status(400).json({ message: "Invalid job id" });
+    }
+    const existing = await prisma.trackedJob.findFirst({
+      where: { id: trackedId, userId: req.user.id },
+      select: { id: true },
+    });
+    if (!existing) {
+      return res.status(404).json({ message: "Job not found" });
+    }
+    const history = prisma.applicationHistory
+      ? await prisma.applicationHistory.findMany({
+          where: { trackedJobId: trackedId, userId: req.user.id },
+          orderBy: { changedAt: "desc" },
+        })
+      : [];
+    res.json({ data: history });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 // UPDATE JOB
 router.put("/:id", auth, async (req, res) => {
   try {
+    const trackedId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(trackedId) || trackedId < 1) {
+      return res.status(400).json({ message: "Invalid job id" });
+    }
+
+    const existing = await prisma.trackedJob.findFirst({
+      where: { id: trackedId, userId: req.user.id },
+    });
+    if (!existing) {
+      return res.status(404).json({ message: "Job not found" });
+    }
+
     const data = {};
     for (const key of UPDATABLE) if (key in (req.body || {})) data[key] = req.body[key];
     if ("sourceUrl" in data) data.sourceUrl = normalizeJobUrl(data.sourceUrl);
     if ("salaryText" in data) data.salaryText = cleanSalary(data.salaryText);
     if ("skills" in data) data.skills = cleanSkills(data.skills);
+    if ("experienceLevel" in data) data.experienceLevel = cleanOptStr(data.experienceLevel, 40);
+    if ("jobType" in data) data.jobType = cleanOptStr(data.jobType, 40);
+    if ("remoteType" in data) data.remoteType = cleanOptStr(data.remoteType, 20);
+    if ("status" in data) data.status = normalizeStatus(data.status, existing.status || "Applied");
     if (typeof data.company === "string" && !data.company.trim()) delete data.company;
     if (typeof data.role === "string" && !data.role.trim()) delete data.role;
     if ("interviewDate" in data) {
@@ -209,10 +441,11 @@ router.put("/:id", auth, async (req, res) => {
     if ("applicationDate" in data && data.applicationDate) {
       data.applicationDate = new Date(data.applicationDate);
     }
+    data.updatedAt = new Date();
 
     const job = await prisma.trackedJob.updateMany({
       where: {
-        id: parseInt(req.params.id),
+        id: trackedId,
         userId: req.user.id,
       },
       data,
@@ -222,14 +455,21 @@ router.put("/:id", auth, async (req, res) => {
       return res.status(404).json({ message: "Job not found" });
     }
 
-    // Re-bridge on update too — e.g. the user pastes in a description
-    // after the fact, which is exactly the case that should now start
-    // scoring against their profile.
+    if ("status" in data && data.status !== existing.status) {
+      await recordHistory({
+        userId: req.user.id,
+        trackedJobId: trackedId,
+        fromStatus: existing.status,
+        toStatus: data.status,
+        note: typeof req.body?.historyNote === "string" ? req.body.historyNote : null,
+      });
+    }
+
     try {
       const updated = await prisma.trackedJob.findFirst({
-        where: { id: parseInt(req.params.id), userId: req.user.id },
+        where: { id: trackedId, userId: req.user.id },
       });
-      if (updated) await bridgeTrackedJobToEngine(updated);
+      if (updated) await bridgeTrackedJobToEngine(updated, { role: "user" });
     } catch (bridgeErr) {
       console.warn("[jobRoutes] engine bridge failed for updated job:", bridgeErr.message);
     }
@@ -243,15 +483,40 @@ router.put("/:id", auth, async (req, res) => {
 // DELETE JOB
 router.delete("/:id", auth, async (req, res) => {
   try {
+    const trackedId = parseInt(req.params.id, 10);
+    const existing = await prisma.trackedJob.findFirst({
+      where: { id: trackedId, userId: req.user.id },
+      select: { id: true, engineJobId: true },
+    });
+    if (!existing) {
+      return res.status(404).json({ message: "Job not found" });
+    }
+
     const job = await prisma.trackedJob.deleteMany({
       where: {
-        id: parseInt(req.params.id),
+        id: trackedId,
         userId: req.user.id,
       },
     });
 
     if (job.count === 0) {
       return res.status(404).json({ message: "Job not found" });
+    }
+
+    // If this tracked job owned a private engine job, clean up the private engine row too
+    // (never touches GLOBAL admin-created jobs).
+    if (existing.engineJobId && prisma.jobs && typeof prisma.jobs.deleteMany === "function") {
+      try {
+        await prisma.jobs.updateMany({
+          where: { canonical_job_id: existing.engineJobId, owner_user_id: req.user.id },
+          data: { canonical_job_id: null },
+        });
+        await prisma.jobs.deleteMany({
+          where: { id: existing.engineJobId, owner_user_id: req.user.id, visibility: "PRIVATE" },
+        });
+      } catch (e) {
+        console.warn("[jobRoutes] private job cleanup skipped:", e?.message);
+      }
     }
 
     res.json({ message: "Job deleted" });
