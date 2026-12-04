@@ -45,7 +45,7 @@ describe("admin user management (web)", () => {
     expect(within(rowOf("Alice")).getByText("Active")).toBeTruthy();
     expect(within(rowOf("Bob")).getByText("Blocked")).toBeTruthy();
     expect(screen.getByText("Blocked", { selector: "p" })).toBeTruthy();
-    expect(screen.getByText(/4 users · Page 1 of 1/)).toBeTruthy();
+    expect(screen.getByText(/4 accounts · Page 1 of 1/)).toBeTruthy();
   });
 
   it("offers no block/delete on your own row or admin rows, only on normal users", async () => {
@@ -137,7 +137,7 @@ describe("admin user management (web)", () => {
     const user = userEvent.setup();
     renderAdmin();
     await screen.findByText("Alice", { selector: "td" });
-    expect(screen.getByText(/120 users · Page 1 of 3/)).toBeTruthy();
+    expect(screen.getByText(/120 accounts · Page 1 of 3/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Previous" }).disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() => expect(lastParams().page).toBe(2));
