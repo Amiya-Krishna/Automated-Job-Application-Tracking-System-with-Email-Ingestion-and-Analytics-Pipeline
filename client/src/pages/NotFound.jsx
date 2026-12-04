@@ -1,6 +1,11 @@
 import { Link } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 
 function NotFound() {
+  const { isAdmin, status } = useAuth(false);
+  const home = status === "authenticated" ? (isAdmin ? "/admin" : "/dashboard") : "/";
+  const label = status === "authenticated" ? (isAdmin ? "Back to Admin Overview" : "Back to Dashboard") : "Back to Home";
+
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[radial-gradient(circle_at_top,_#dbeafe_0%,_#f8fafc_45%,_#eff6ff_100%)] dark:bg-[radial-gradient(circle_at_top,_#1e293b_0%,_#0f172a_45%,_#020617_100%)] px-4 text-center">
       <span className="inline-flex rounded-full bg-cyan-100 px-4 py-1 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-800">
@@ -14,10 +19,10 @@ function NotFound() {
         get you back on track.
       </p>
       <Link
-        to="/dashboard"
+        to={home}
         className="mt-8 rounded-2xl bg-slate-950 px-6 py-3.5 text-sm font-semibold text-white transition hover:bg-slate-800"
       >
-        Back to Dashboard
+        {label}
       </Link>
     </div>
   );

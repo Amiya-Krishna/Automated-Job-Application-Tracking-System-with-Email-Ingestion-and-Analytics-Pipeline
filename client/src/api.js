@@ -1,7 +1,9 @@
 import axios from "axios";
 import {
   clearAccessToken,
+  clearSessionHint,
   getAccessToken,
+  markSessionActive,
   setAccessToken,
 } from "./utils/auth";
 
@@ -68,6 +70,9 @@ const canRetry = (config) =>
     (config.method || "get").toLowerCase()
   );
 
+const PUBLIC_AUTH_RE = /\/auth\/(login|register|forgot-password|reset-password|refresh|logout)(?:\/|\?|$)/i;
+const isPublicAuthRequest = (url) => PUBLIC_AUTH_RE.test(String(url || ""));
+
 async function refreshAccessToken() {
   if (!refreshPromise) {
     refreshPromise = refreshApi
@@ -75,6 +80,7 @@ async function refreshAccessToken() {
         headers: {
           "x-client": "web",
         },
+        withCredentials: !import.meta.env.VITEST,
       })
       .then(({ data }) => {
         const token = data.accessToken || data.token;
@@ -86,6 +92,7 @@ async function refreshAccessToken() {
         }
 
         setAccessToken(token);
+        markSessionActive();
         return data;
       })
       .finally(() => {
@@ -145,13 +152,16 @@ api.interceptors.response.use(
         "You do not have permission to do that.";
     }
 
+    const skipRefresh = Boolean(config?._skipAuthRefresh) || isPublicAuthRequest(config?.url);
+
     if (
       response.status !== 401 ||
-      config?._skipAuthRefresh ||
+      skipRefresh ||
       config?._retried
     ) {
-      if (response.status === 401 && !config?._skipAuthRefresh) {
+      if (response.status === 401 && !skipRefresh) {
         clearAccessToken();
+        clearSessionHint();
 
         window.dispatchEvent(
           new Event("tracktrail:session-ended")
@@ -185,12 +195,14 @@ api.interceptors.response.use(
       }
 
       if (isBlockedError(refreshError)) {
+        clearSessionHint();
         endBlockedSession(refreshError);
 
         return Promise.reject(refreshError);
       }
 
       clearAccessToken();
+      clearSessionHint();
 
       window.dispatchEvent(
         new Event("tracktrail:session-ended")
@@ -201,5 +213,5 @@ api.interceptors.response.use(
   }
 );
 
-export { refreshAccessToken };
+export { refreshAccessToken, refreshApi };
 export default api;

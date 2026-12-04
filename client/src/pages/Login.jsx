@@ -58,12 +58,16 @@ function LoginForm({ role }) {
       clearSessionNotice?.();
       // `role` is only the door the person chose. The server checks it against the account's
       // real role (and refuses admin sign-in for non-admins); it is never trusted on its own.
-      const res = await api.post("/auth/login", {
-        email: email.trim(),
-        password,
-        rememberMe,
-        role,
-      });
+      const res = await api.post(
+        "/auth/login",
+        {
+          email: email.trim(),
+          password,
+          rememberMe,
+          role,
+        },
+        { _skipAuthRefresh: true },
+      );
 
       // Defence in depth: never start an admin session unless the server says admin.
       if (isAdminLogin && res.data?.user?.role !== "admin") {
