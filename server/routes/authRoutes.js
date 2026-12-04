@@ -9,6 +9,7 @@ const { createRateLimiter } = require("../middleware/rateLimit");
 const sessions = require("../lib/sessions");
 const { isActive, sendBlocked, tokenVersionOf, BLOCKED_CODE, BLOCKED_MESSAGE, DELETED_MESSAGE } = require("../lib/accountStatus");
 const { deleteUserAccount, LastAdminError } = require("../services/accountDeletion");
+const { logSystemActivity } = require("../services/systemActivityService");
 
 const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
@@ -34,17 +35,40 @@ function isMobileClient(req) {
 function isExtensionClient(req) { return String(req.header("x-client") || "").toLowerCase() === "extension"; }
 function isWebClient(req) { return String(req.header("x-client") || "").toLowerCase() === "web"; }
 function readCookie(req, name) {
-  const match = String(req.headers.cookie || "").split(/;\s*/).find((part) => part.startsWith(`${name}=`));
-  return match ? decodeURIComponent(match.slice(name.length + 1)) : null;
+  const parts = String(req.headers.cookie || "").split(";");
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith(`${name}=`)) continue;
+    let raw = trimmed.slice(name.length + 1);
+    if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+      raw = raw.slice(1, -1);
+    }
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return null;
 }
+
 function refreshCookieOptions(req, rememberMe = true) {
-  // The web client is hosted separately from the API (for example Vercel ->
-  // Render). In that deployment the refresh cookie is cross-site and therefore
-  // must be Secure + SameSite=None. Render terminates TLS at its proxy, so use
-  // req.secure as well as NODE_ENV instead of relying on NODE_ENV alone.
-  const production = process.env.NODE_ENV === "production";
+  // Behind TLS termination proxies (e.g. Render + Vercel), req.secure or x-forwarded-proto
+  // is "https", so cross-site web cookies require Secure + SameSite=None.
+  // On plain local HTTP (http://localhost / http://127.0.0.1), forcing Secure drops the cookie
+  // in browsers even if NODE_ENV=production happens to be set locally.
   const forwardedProto = String(req.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
-  const secure = production || req.secure === true || forwardedProto === "https";
+  const isHttps = req.secure === true || forwardedProto === "https";
+  const host = String(req.hostname || req.headers.host || "").split(":")[0].toLowerCase();
+  const isLocalHttp = !isHttps && (host === "localhost" || host === "127.0.0.1" || host === "::1");
+  const secure =
+    process.env.COOKIE_SECURE === "true"
+      ? true
+      : process.env.COOKIE_SECURE === "false"
+      ? false
+      : isLocalHttp
+      ? false
+      : process.env.NODE_ENV === "production" || isHttps;
   const options = {
     httpOnly: true,
     secure,
@@ -98,12 +122,21 @@ router.post("/register", registerLimiter, async (req, res) => {
     const hashedPassword = await bcrypt.hash(password, 10);
 
     // ✅ Create user
-    await prisma.user.create({
+    const createdUser = await prisma.user.create({
       data: {
         name,
         email,
         password: hashedPassword,
       },
+    });
+
+    await logSystemActivity({
+      actorUserId: createdUser?.id || null,
+      actorRole: "USER",
+      action: "user_registered",
+      targetType: "user",
+      targetId: createdUser?.id ? String(createdUser.id) : null,
+      summary: `New user registered: ${name} (${email})`,
     });
 
     // The profile form is pre-filled with the account name/email by GET /api/profile
@@ -238,6 +271,7 @@ router.post("/refresh", refreshLimiter, async (req, res) => {
       // `reused_recently` is a benign race (two requests refreshed at once):
       // tell the client to retry with the token it already received.
       const code = r.reason === "reused_recently" ? "refresh_in_progress" : "session_invalid";
+      if (web && code === "session_invalid") clearWebRefreshCookie(req, res);
       return res.status(401).json({ message: "Session expired. Please sign in again.", code });
     }
     if (web) setWebRefreshCookie(req, res, r.refreshToken, true);
@@ -246,7 +280,7 @@ router.post("/refresh", refreshLimiter, async (req, res) => {
       accessToken: r.accessToken,
       accessTokenExpiresAt: r.accessTokenExpiresAt,
       expiresIn: r.expiresIn,
-      refreshToken: r.refreshToken,
+      ...(web ? {} : { refreshToken: r.refreshToken }),
       user: publicUser(r.user),
     });
   } catch (error) {
@@ -261,7 +295,7 @@ router.get("/me", authMiddleware, async (req, res) => {
     const user = await prisma.user.findUnique({ where: { id: req.user.id } });
     if (!user) return res.status(401).json({ message: DELETED_MESSAGE, code: "token_invalid" });
     if (!isActive(user)) return sendBlocked(res);
-    res.json({ user: { ...publicUser(user), gmailConnected: Boolean(user.gmailRefreshToken), createdAt: user.createdAt } });
+    res.json({ user: { ...publicUser(user), status: user.status || "ACTIVE", gmailConnected: Boolean(user.gmailRefreshToken), createdAt: user.createdAt } });
   } catch (error) {
     console.error(`[auth] request failed: ${(error && (error.code || error.name)) || "unknown"}`);
     res.status(500).json({ message: "Something went wrong. Please try again." });
@@ -465,6 +499,68 @@ router.post("/reset-password", resetLimiter, async (req, res) => {
   } catch (error) {
     console.error(`[auth] request failed: ${(error && (error.code || error.name)) || "unknown"}`);
     res.status(500).json({ message: "Something went wrong. Please try again." });
+  }
+});
+
+// CHANGE PASSWORD — authenticated user or admin changes their own password.
+router.post("/change-password", authMiddleware, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== "string" || !currentPassword || typeof newPassword !== "string" || newPassword.length < 6 || newPassword.length > 200) {
+      return res.status(400).json({ message: "Current password and a new password of at least 6 characters are required" });
+    }
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    if (!user) return res.status(401).json({ message: DELETED_MESSAGE, code: "token_invalid" });
+    if (!(await bcrypt.compare(currentPassword, user.password))) {
+      return res.status(400).json({ message: "Current password is incorrect" });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ message: "New password must be different from your current password" });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: { password: hashedPassword, tokenVersion: { increment: 1 } },
+    });
+
+    try {
+      if (sessions && typeof sessions.revokeAllForUser === "function") {
+        await sessions.revokeAllForUser(user.id);
+      }
+    } catch (e) {
+      console.error("session revoke after password change failed:", e.message);
+    }
+
+    let accessToken = null;
+    if (sessions && typeof sessions.issueSession === "function") {
+      try {
+        const s = await sessions.issueSession(updated, { deviceName: isWebClient(req) ? "Web browser" : "Client", platform: isWebClient(req) ? "web" : "api" });
+        accessToken = s.accessToken;
+        if (isWebClient(req)) setWebRefreshCookie(req, res, s.refreshToken, true);
+      } catch { /* fallback below */ }
+    }
+    if (!accessToken) {
+      accessToken = jwt.sign(
+        { id: updated.id, typ: "access", tv: tokenVersionOf(updated) },
+        process.env.JWT_SECRET,
+        { expiresIn: "15m" },
+      );
+    }
+
+    await logSystemActivity({
+      actorUserId: updated.id,
+      actorRole: updated.role === "admin" ? "ADMIN" : "USER",
+      action: "password_changed",
+      targetType: "user",
+      targetId: String(updated.id),
+      summary: `${updated.role === "admin" ? "Admin" : "User"} ${updated.email} updated password`,
+    });
+
+    res.json({ message: "Password updated successfully", token: accessToken, accessToken });
+  } catch (error) {
+    console.error(`[auth/change-password] failed: ${(error && (error.code || error.name)) || "unknown"}`);
+    res.status(500).json({ message: "Could not change password. Please try again." });
   }
 });
 

@@ -55,7 +55,7 @@ module.exports = async function authMiddleware(req, res, next) {
   try {
     const account = await prisma.user.findUnique({
       where: { id: verified.id },
-      select: { id: true, status: true, tokenVersion: true },
+      select: { id: true, role: true, status: true, tokenVersion: true },
     });
     if (!account) {
       return res.status(401).json({ message: DELETED_MESSAGE, code: "token_invalid" });
@@ -66,11 +66,11 @@ module.exports = async function authMiddleware(req, res, next) {
     if ((Number.isInteger(verified.tv) ? verified.tv : 0) !== tokenVersionOf(account)) {
       return res.status(401).json({ message: "Session expired", code: "token_invalid" });
     }
+    req.user = { ...verified, id: account.id, role: account.role === "admin" ? "admin" : "user" };
   } catch (err) {
     console.error(`[auth] ${req.method} ${req.path} account check failed: ${(err && (err.code || err.name)) || "unknown"}`);
     return res.status(500).json({ message: "Could not verify your account" });
   }
 
-  req.user = verified;
   next();
 };

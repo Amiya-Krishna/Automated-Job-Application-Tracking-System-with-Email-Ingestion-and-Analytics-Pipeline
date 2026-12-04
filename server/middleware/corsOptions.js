@@ -17,11 +17,15 @@ function parseAllowedOrigins(raw = process.env.CLIENT_URL) {
     .filter(Boolean);
 }
 
+function isLocalDevOrigin(origin) {
+  return /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(String(origin || ""));
+}
+
 function isAllowedOrigin(origin, { allowedOrigins, nodeEnv = process.env.NODE_ENV } = {}) {
   const list = allowedOrigins || parseAllowedOrigins();
   const production = nodeEnv === "production";
   if (!origin) return !production; // non-browser callers: allowed (headers-wise) only outside production
-  if (!production && list.length === 0) return true;
+  if (!production && (list.length === 0 || isLocalDevOrigin(origin))) return true;
   return list.includes(origin) || origin.startsWith("chrome-extension://");
 }
 
