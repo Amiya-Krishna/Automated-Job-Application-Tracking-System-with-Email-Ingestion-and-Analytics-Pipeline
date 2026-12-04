@@ -15,6 +15,7 @@ const URL_ = process.env.TEST_DATABASE_URL;
 const skip = !URL_ && "set TEST_DATABASE_URL to run the real-Postgres ownership tests";
 
 const MIGRATION = fs.readFileSync(path.join(__dirname, "..", "..", "prisma", "migrations", "20261004000000_ownership_scopes_and_notifications", "migration.sql"), "utf8");
+const MIGRATION_ROLE_VIS = fs.readFileSync(path.join(__dirname, "..", "..", "prisma", "migrations", "20261204000000_role_based_visibility_and_user_features", "migration.sql"), "utf8");
 
 // Minimal pre-migration shape of the tables the migration touches (old unique constraint included).
 const BASELINE = `
@@ -69,7 +70,8 @@ test("migration backfills legacy data, then is idempotent", { skip }, async () =
   await q(`INSERT INTO tracked_jobs (user_id, company, role, source_name, engine_job_id) VALUES (2,'Acme','y','linkedin',$1)`, [global1]);
 
   await q(MIGRATION);
-  await q(MIGRATION); // idempotent
+  await q(MIGRATION_ROLE_VIS);
+  await q(MIGRATION_ROLE_VIS); // idempotent
 
   const scopes = Object.fromEntries((await q(`SELECT name, scope FROM job_sources`)).rows.map((r) => [r.name, r.scope]));
   assert.deepEqual([scopes.manual, scopes.gmail, scopes.extension], ["private", "private", "private"]);
@@ -86,14 +88,23 @@ test("migration backfills legacy data, then is idempotent", { skip }, async () =
   assert.equal(cat.source_name, "linkedin", "catalog application keeps its global source");
 });
 
-test("trigger: private source needs an owner, global source can't have one, owner can't change", { skip }, async () => {
+test("trigger: PRIVATE needs owner, GLOBAL must be ADMIN and unowned, owner and private visibility cannot flip", { skip }, async () => {
   const src = async (n) => (await q(`SELECT id FROM job_sources WHERE name=$1`, [n])).rows[0].id;
-  const raw = async (source, owner, ext) => q(`INSERT INTO jobs (company_id,title,normalized_title,description,source_id,source_url,external_job_id,content_hash,owner_user_id) VALUES (1,'t','t','d',$1,'u',$2,'h',$3) RETURNING id`, [await src(source), ext, owner]);
-  await assert.rejects(raw("gmail", null, "t1"), /must have an owner/);
-  await assert.rejects(raw("linkedin", 1, "t2"), /must not be owned/);
-  const ok = await raw("gmail", 1, "t3");
+  const raw = async (source, owner, ext, vis = owner ? "PRIVATE" : "GLOBAL", role = owner ? "USER" : "ADMIN") =>
+    q(
+      `INSERT INTO jobs (company_id,title,normalized_title,description,source_id,source_url,external_job_id,content_hash,owner_user_id,visibility,created_by_role)
+       VALUES (1,'t','t','d',$1,'u',$2,'h',$3,$4,$5) RETURNING id`,
+      [await src(source), ext, owner, vis, role],
+    );
+  await assert.rejects(raw("gmail", null, "t1", "PRIVATE", "USER"), /PRIVATE jobs must have an owner_user_id/);
+  await assert.rejects(raw("linkedin", 1, "t2", "GLOBAL", "ADMIN"), /GLOBAL jobs must be ADMIN-created and have owner_user_id IS NULL/);
+  await assert.rejects(raw("manual", null, "t2b", "GLOBAL", "USER"), /user-created jobs must have PRIVATE visibility/);
+  // Admin can insert a GLOBAL job from manual/gmail/extension sources!
+  const admGlobal = await raw("manual", null, "adm1", "GLOBAL", "ADMIN");
+  assert.ok(admGlobal.rows[0].id);
+  const ok = await raw("gmail", 1, "t3", "PRIVATE", "USER");
   await assert.rejects(q(`UPDATE jobs SET owner_user_id = 2 WHERE id=$1`, [ok.rows[0].id]), /cannot change owner/);
-  await assert.rejects(q(`UPDATE jobs SET source_id=$1 WHERE id=$2`, [await src("linkedin"), ok.rows[0].id]), /must not be owned/);
+  await assert.rejects(q(`UPDATE jobs SET visibility = 'GLOBAL', owner_user_id = NULL, created_by_role = 'ADMIN' WHERE id=$1`, [ok.rows[0].id]), /cannot become global/);
 });
 
 test("ingestJob: ownership, scoped dedup and per-owner uniqueness on real SQL", { skip }, async () => {
@@ -111,7 +122,9 @@ test("ingestJob: ownership, scoped dedup and per-owner uniqueness on real SQL", 
   const job = (over = {}) => ({ title: "Backend Engineer", company: "Initech", description: "Build APIs in Node and Postgres for payments.", sourceName: "gmail", sourceUrl: "http://x/1", externalJobId: "e1", ...over });
   const owner = async (id) => (await q(`SELECT owner_user_id, status, canonical_job_id FROM jobs WHERE id=$1`, [id])).rows[0];
 
-  // global job: never owned, even if a caller passes an owner
+  // admin-created manual/email/extension job is GLOBAL
+  const admMan = await ingestJob(job({ sourceName: "manual", externalJobId: "adm-m", createdByUserId: 1, createdByRole: "ADMIN", visibility: "GLOBAL" }));
+  assert.equal((await owner(admMan.jobId)).owner_user_id, null);
   const g = await ingestJob(job({ sourceName: "linkedin", externalJobId: "g", ownerUserId: 1 }));
   assert.equal((await owner(g.jobId)).owner_user_id, null);
 

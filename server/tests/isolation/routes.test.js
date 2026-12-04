@@ -26,7 +26,25 @@ db.seed("companies", [
   { name: "SecretB Inc", normalized_name: "secretb inc" }, // 3: only B's private job
   { name: "Shared Co", normalized_name: "shared co" },  // 4: global job AND A's private job
 ]);
-const J = (id, company_id, title, source, owner = null, status = "new") => ({ id, company_id, title, source_id: SRC[source], owner_user_id: owner, status, scraped_at: new Date(2026, 0, id), description: "d", source_url: "http://x", location: null, remote_type: null, posted_at: null, external_job_id: null });
+const J = (id, company_id, title, source, owner = null, status = "new") => ({
+  id,
+  company_id,
+  title,
+  source_id: SRC[source],
+  owner_user_id: owner,
+  created_by_user_id: owner || ADMIN,
+  created_by_role: owner ? "USER" : "ADMIN",
+  visibility: owner ? "PRIVATE" : "GLOBAL",
+  source_type: source === "gmail" ? "EMAIL" : source === "manual" ? "MANUAL" : source === "extension" ? "BROWSER_EXTENSION" : "DISCOVERY",
+  status,
+  scraped_at: new Date(2026, 0, id),
+  description: "d",
+  source_url: "http://x",
+  location: null,
+  remote_type: null,
+  posted_at: null,
+  external_job_id: null,
+});
 db.seed("jobs", [
   J(1, 1, "Global Dev", "linkedin"),
   J(2, 2, "A private (gmail)", "gmail", A),
@@ -87,18 +105,19 @@ const call = (method, p, id, body) => fetch(base + p, { method, headers: { "Cont
 const get = async (p, id) => { const r = await call("GET", p, id); return { status: r.status, body: await r.json().catch(() => null) }; };
 const titles = (r) => r.body.data.map((j) => j.title).sort();
 
-test("1-3. private jobs are visible only to their owner; global jobs to everyone (list)", async () => {
+test("1-3. private jobs are visible only to their owner (plus admin system view); global jobs to everyone (list)", async () => {
   const a = await get("/api/engine/jobs", A), b = await get("/api/engine/jobs", B), adm = await get("/api/engine/jobs", ADMIN);
   assert.deepEqual(titles(a), ["A private (gmail)", "A private at shared", "Global Dev", "Shared global"]);
   assert.deepEqual(titles(b), ["B private (manual)", "Global Dev", "Shared global"]);
-  assert.deepEqual(titles(adm), ["Global Dev", "Shared global"], "admin sees global jobs, never users' private ones");
+  assert.deepEqual(titles(adm), ["A private (gmail)", "A private at shared", "B private (manual)", "Global Dev", "Shared global"], "admin can view all jobs across the system");
   assert.ok(!titles(a).includes("B private (manual)") && !titles(b).includes("A private (gmail)"));
   assert.ok(![...titles(a), ...titles(b)].includes("Global dupe"), "inert duplicate rows are never listed");
 });
 
 test("10a. job ids: another user's private job is a plain 404 (detail and apply)", async () => {
   assert.equal((await get("/api/engine/jobs/2", A)).status, 200);
-  for (const id of [B, ADMIN]) assert.equal((await get("/api/engine/jobs/2", id)).status, 404, `user ${id} reading A's job`);
+  assert.equal((await get("/api/engine/jobs/2", B)).status, 404, "user B reading A's job");
+  assert.equal((await get("/api/engine/jobs/2", ADMIN)).status, 200, "admin can inspect any job");
   assert.equal((await get("/api/engine/jobs/3", A)).status, 404);
   assert.equal((await get("/api/engine/jobs/1", B)).status, 200, "global job readable by all");
   assert.equal((await get("/api/engine/jobs/abc", A)).status, 404);
@@ -107,11 +126,11 @@ test("10a. job ids: another user's private job is a plain 404 (detail and apply)
   assert.equal((await call("POST", "/api/applications/2", A)).status, 202, "owner can");
 });
 
-test("8-9. companies: via global jobs or own jobs only; counts, search and detail follow", async () => {
+test("8-9. companies: via global jobs or own jobs only for users; admin sees all; counts, search and detail follow", async () => {
   const names = async (id, q = "") => (await get(`/api/companies${q}`, id)).body.data.map((c) => c.name).sort();
   assert.deepEqual(await names(B), ["Globex", "SecretB Inc", "Shared Co"], "B: global companies + own; never SecretA");
   assert.ok((await names(A)).includes("SecretA Inc") && !(await names(A)).includes("SecretB Inc"));
-  assert.deepEqual(await names(ADMIN), ["Globex", "Shared Co"], "admin-fetched companies visible; users' private-only ones are not");
+  assert.deepEqual(await names(ADMIN), ["Globex", "SecretA Inc", "SecretB Inc", "Shared Co"], "admin sees all companies in system");
   assert.deepEqual(await names(B, "?search=secreta"), [], "search cannot reach it either");
   assert.equal((await get("/api/companies/2", B)).status, 404, "company only reachable via A's private job");
   assert.equal((await get("/api/companies/2", A)).status, 200);
@@ -148,20 +167,21 @@ test("10b. source ids: the other audience's sources and other users' data are un
   assert.equal((await get("/api/sources")).status, 401);
 });
 
-test("saving a job: origin is decided by the server; the website name is only the platform", async () => {
+test("saving a job: origin and visibility are decided by the server from the creator's DB role", async () => {
   const r = await call("POST", "/api/jobs", A, { company: "Initrode", role: "Dev", sourceName: "linkedin", sourceUrl: "https://www.linkedin.com/jobs/view/1", description: "desc" });
   assert.equal(r.status, 201);
   const row = db.T.trackedJob.find((t) => t.company === "Initrode");
   assert.deepEqual([row.userId, row.sourceName, row.platform], [A, "extension", "linkedin"]);
   const payload = ingested.at(-1);
-  assert.deepEqual([payload.sourceName, payload.ownerUserId], ["extension", A], "bridged as A's private extension job");
-  // user spoofing a body userId or a global source cannot create global/foreign data
-  await call("POST", "/api/jobs", B, { company: "Spoof", role: "Dev", userId: A, sourceName: "internshala", description: "x" });
+  assert.deepEqual([payload.sourceName, payload.ownerUserId, payload.visibility, payload.createdByRole], ["extension", A, "PRIVATE", "USER"], "bridged as A's private extension job");
+  // user spoofing a body userId, visibility, createdByRole or a global source cannot create global/foreign data
+  await call("POST", "/api/jobs", B, { company: "Spoof", role: "Dev", userId: A, visibility: "GLOBAL", createdByRole: "ADMIN", sourceName: "internshala", description: "x" });
   const spoof = db.T.trackedJob.find((t) => t.company === "Spoof");
   assert.equal(spoof.userId, B); assert.equal(spoof.sourceName, "extension");
   assert.equal(ingested.at(-1).ownerUserId, B);
+  assert.equal(ingested.at(-1).visibility, "PRIVATE");
+  assert.equal(ingested.at(-1).createdByRole, "USER");
   // the company exists once for everyone but is invisible to B until a visible job exists
-  assert.equal((await get("/api/companies", ADMIN)).body.data.some((c) => c.name === "Initrode"), false);
   assert.equal((await get("/api/companies", B)).body.data.some((c) => c.name === "Initrode"), false);
   assert.equal((await get("/api/companies", A)).body.data.some((c) => c.name === "Initrode"), true);
   // catalog-applied rows are never copied into a second private engine row
@@ -213,14 +233,23 @@ test("4-5b. client-recorded notifications are always created for the caller only
   assert.equal((await call("POST", "/api/notifications/inbox", A, { title: "x", target: "javascript:alert(1)" })).status, 400);
 });
 
-test("/api/ingest can never create a global job: the source is forced private and the owner is the caller", async () => {
+test("/api/ingest enforces role-based visibility: users always PRIVATE, admins always GLOBAL", async () => {
   ingested.length = 0;
   for (const [id, sourceName] of [[A, "linkedin"], [B, "remotive"], [A, "gmail"], [B, "totally-unknown"]]) {
-    const r = await call("POST", "/api/ingest", id, { title: "T", company: "C", description: "d", sourceName, sourceUrl: "http://x/1", ownerUserId: ADMIN, owner_user_id: null });
+    const r = await call("POST", "/api/ingest", id, { title: "T", company: "C", description: "d", sourceName, sourceUrl: "http://x/1", ownerUserId: ADMIN, owner_user_id: null, visibility: "GLOBAL", createdByRole: "ADMIN" });
     assert.equal(r.status, 202, sourceName);
     const payload = ingested.at(-1);
     assert.ok(["extension", "gmail"].includes(payload.sourceName), `${sourceName} -> ${payload.sourceName}`);
     assert.equal(payload.ownerUserId, id, "owner is the authenticated caller, never a body value");
+    assert.equal(payload.visibility, "PRIVATE");
+    assert.equal(payload.createdByRole, "USER");
   }
+  const admRes = await call("POST", "/api/ingest", ADMIN, { title: "Admin Ext", company: "Acme", description: "d", sourceName: "linkedin", sourceUrl: "http://x/2" });
+  assert.equal(admRes.status, 202);
+  const admPayload = ingested.at(-1);
+  assert.equal(admPayload.visibility, "GLOBAL");
+  assert.equal(admPayload.createdByRole, "ADMIN");
+  assert.equal(admPayload.ownerUserId, null);
+  assert.equal(admPayload.createdByUserId, ADMIN);
   assert.equal((await call("POST", "/api/ingest", null, { title: "T" })).status, 401);
 });
