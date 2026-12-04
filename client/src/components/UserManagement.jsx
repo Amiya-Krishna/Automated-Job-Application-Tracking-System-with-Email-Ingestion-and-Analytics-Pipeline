@@ -26,18 +26,19 @@ function StatusBadge({ status }) {
 }
 
 // Admin "User management": server-side search/filter/pagination plus block / unblock / delete.
-// Admin-role rows and the signed-in admin's own row never offer block or delete.
+// Explicitly separates user count (role='user') from admin count (role='admin').
 function UserManagement({ currentUserId, onChanged }) {
   const [input, setInput] = useState("");
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
+  const [roleFilter, setRoleFilter] = useState("");
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState([]);
-  const [meta, setMeta] = useState({ total: 0, page: 1, pageSize: PAGE_SIZE });
+  const [meta, setMeta] = useState({ total: 0, totalUsers: null, totalAdmins: null, page: 1, pageSize: PAGE_SIZE });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [busyId, setBusyId] = useState(null);
-  const [dialog, setDialog] = useState(null); // { type: "block" | "delete", user }
+  const [dialog, setDialog] = useState(null);
   const [dialogError, setDialogError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const reqId = useRef(0);
@@ -56,19 +57,25 @@ function UserManagement({ currentUserId, onChanged }) {
     const params = { page, pageSize: PAGE_SIZE };
     if (q) params.q = q;
     if (status) params.status = status;
+    if (roleFilter) params.role = roleFilter;
     api
       .get("/admin/users", { params })
       .then((res) => {
         if (id !== reqId.current) return;
         const total = res.data?.meta?.total ?? 0;
         const size = res.data?.meta?.pageSize || PAGE_SIZE;
-        // The last row of the last page was removed: step back one page.
         if (page > 1 && (res.data?.data || []).length === 0 && total > 0) {
           setPage(Math.max(1, Math.ceil(total / size)));
           return;
         }
         setRows(res.data?.data || []);
-        setMeta({ total, page: res.data?.meta?.page || page, pageSize: size });
+        setMeta({
+          total,
+          totalUsers: res.data?.meta?.totalUsers ?? null,
+          totalAdmins: res.data?.meta?.totalAdmins ?? null,
+          page: res.data?.meta?.page || page,
+          pageSize: size,
+        });
         setLoadError("");
       })
       .catch((err) => {
@@ -78,7 +85,7 @@ function UserManagement({ currentUserId, onChanged }) {
       .finally(() => {
         if (id === reqId.current) setLoading(false);
       });
-  }, [q, status, page, reloadKey]);
+  }, [q, status, roleFilter, page, reloadKey]);
 
   const refresh = useCallback(() => {
     setReloadKey((k) => k + 1);
@@ -92,7 +99,7 @@ function UserManagement({ currentUserId, onChanged }) {
       const res = await api.patch(`/admin/users/${target.id}/role`, { role });
       setRows((prev) => prev.map((x) => (x.id === target.id ? { ...x, role: res.data?.data?.role || role } : x)));
       toast.success(`${target.email} is now ${role}`);
-      onChanged?.();
+      refresh();
     } catch (err) {
       toast.error(err.response?.data?.message || "Could not change role");
     } finally {
@@ -144,13 +151,32 @@ function UserManagement({ currentUserId, onChanged }) {
 
   const pageCount = Math.max(1, Math.ceil((meta.total || 0) / (meta.pageSize || PAGE_SIZE)));
   const label = (u) => u.name || u.email;
+  const userCount = meta.totalUsers ?? rows.filter((r) => r.role !== "admin").length;
+  const adminCount = meta.totalAdmins ?? rows.filter((r) => r.role === "admin").length;
+  const rowUnit = roleFilter === "admin"
+    ? (meta.total === 1 ? "admin" : "admins")
+    : roleFilter === "user"
+    ? (meta.total === 1 ? "user" : "users")
+    : (meta.total === 1 ? "account" : "accounts");
 
   return (
     <section className={`${card} mt-6`} aria-labelledby="user-mgmt-title">
-      <h2 id="user-mgmt-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">User management</h2>
-      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-        Search accounts, block or unblock access, or permanently delete a user. Administrators must be demoted before they can be blocked or deleted.
-      </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 id="user-mgmt-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">User management</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Search accounts, filter by role or status, block or unblock access, or delete user accounts. Administrators must be demoted first.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <span className="rounded-full bg-cyan-50 px-3 py-1 text-xs font-bold text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
+            {userCount} {userCount === 1 ? "user" : "users"}
+          </span>
+          <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+            {adminCount} {adminCount === 1 ? "admin" : "admins"}
+          </span>
+        </div>
+      </div>
 
       <div className="mt-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[14rem] flex-1">
@@ -163,6 +189,22 @@ function UserManagement({ currentUserId, onChanged }) {
             value={input}
             onChange={(e) => setInput(e.target.value)}
           />
+        </div>
+        <div>
+          <label htmlFor="user-role" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">Role</label>
+          <select
+            id="user-role"
+            className={field}
+            value={roleFilter}
+            onChange={(e) => {
+              setRoleFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All roles</option>
+            <option value="user">Users only</option>
+            <option value="admin">Admins only</option>
+          </select>
         </div>
         <div>
           <label htmlFor="user-status" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">Status</label>
@@ -215,7 +257,7 @@ function UserManagement({ currentUserId, onChanged }) {
                   <td className="max-w-[10rem] truncate py-3 pr-3 font-semibold text-slate-900 dark:text-slate-100">{u.name || "—"}</td>
                   <td className="max-w-[14rem] truncate py-3 pr-3 text-slate-600 dark:text-slate-300">{u.email}</td>
                   <td className="py-3 pr-3">
-                    <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${isAdminRow ? "bg-rose-100 text-rose-800" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}>{u.role}</span>
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${isAdminRow ? "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}>{u.role}</span>
                   </td>
                   <td className="py-3 pr-3"><StatusBadge status={u.status} /></td>
                   <td className="py-3 pr-3 text-slate-600 dark:text-slate-300">{fmtDate(u.createdAt)}</td>
@@ -263,7 +305,7 @@ function UserManagement({ currentUserId, onChanged }) {
       </div>
 
       <nav className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-600 dark:text-slate-300" aria-label="User pagination">
-        <span aria-live="polite">{meta.total} {meta.total === 1 ? "user" : "users"} · Page {meta.page} of {pageCount}</span>
+        <span aria-live="polite">{meta.total} {rowUnit} · Page {meta.page} of {pageCount}</span>
         <div className="flex gap-2">
           <button type="button" className="tt-btn tt-btn--primary" disabled={loading || page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</button>
           <button type="button" className="tt-btn tt-btn--primary" disabled={loading || page >= pageCount} onClick={() => setPage((p) => p + 1)}>Next</button>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../api";
-import Navbar from "../components/Navbar";
+import AppShell from "../components/AppShell";
 import toast from "react-hot-toast";
 
 // Matches the real backend contract in server/routes/scrapeRoutes.js —
@@ -305,9 +305,7 @@ function JobDiscovery() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <Navbar />
-
+    <AppShell>
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
         <span className="inline-flex rounded-full bg-cyan-100 dark:bg-cyan-950 px-4 py-1 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-800 dark:text-cyan-300">
           Engine
@@ -322,7 +320,7 @@ function JobDiscovery() {
           the run reports "blocked"/"failed" for that source; results are only
           ever real listings a provider actually returned, never fabricated.
           See{" "}
-          <Link to="/matched-jobs" className="font-semibold text-cyan-700 dark:text-cyan-400 hover:underline">
+          <Link to="/admin/matched-jobs" className="font-semibold text-cyan-700 dark:text-cyan-400 hover:underline">
             Matched Jobs
           </Link>{" "}
           for anything imported here, once it's been scored.
@@ -554,7 +552,7 @@ function JobDiscovery() {
           </div>
         </div>
       </div>
-    </div>
+    </AppShell>
   );
 }
 

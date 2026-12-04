@@ -1,47 +1,130 @@
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import toast from "react-hot-toast";
 import ThemeToggle from "./ThemeToggle";
 import NotificationBell from "./NotificationBell";
 
-// Nav restructured around the user's workflow (Overview / Job Discovery /
-// Matched Jobs / Applied Jobs / Companies / Analytics / Profile). Sources is for everyone
-// (users see Manual / Gmail / Extension, admins the fetched sources - the API decides).
-// rather than raw table names — see App.jsx for the matching route
-// changes and redirects from the old paths.
-const primaryLinks = [
-  { to: "/dashboard", label: "Overview" },
+const USER_NAV_GROUPS = [
+  {
+    label: "Workspace",
+    items: [
+      { to: "/dashboard", label: "Overview", icon: "◈" },
+      { to: "/matched-jobs", label: "Matched Jobs", icon: "✦" },
+      { to: "/saved-jobs", label: "Saved Jobs", icon: "★" },
+      { to: "/applied-jobs", label: "Applied Jobs", icon: "✓" },
+      { to: "/reminders", label: "Reminders", icon: "⏰" },
+    ],
+  },
+  {
+    label: "Career & Tools",
+    items: [
+      { to: "/resumes", label: "Resumes", icon: "▤" },
+      { to: "/tailor", label: "Tailor Resume", icon: "✎" },
+      { to: "/analytics", label: "Analytics", icon: "◔" },
+      { to: "/integrations", label: "Integrations", icon: "⇄" },
+    ],
+  },
+  {
+    label: "Directory",
+    items: [
+      { to: "/companies", label: "Companies", icon: "◫" },
+      { to: "/sources", label: "Sources", icon: "◎" },
+      { to: "/profile", label: "Profile", icon: "◉" },
+    ],
+  },
 ];
 
-// Job Discovery is admin-only; it is filtered out for normal users below.
-const engineLinks = [
-  { to: "/job-discovery", label: "Job Discovery", hint: "scrape_runs", adminOnly: true },
-  { to: "/matched-jobs", label: "Matched Jobs", hint: "jobs · match_scores" },
-  { to: "/applied-jobs", label: "Applied Jobs", hint: "tracked_jobs" },
-  { to: "/companies", label: "Companies", hint: "companies" },
-  { to: "/sources", label: "Sources", hint: "job_sources" },
+const ADMIN_NAV_GROUPS = [
+  {
+    label: "Administration",
+    items: [
+      { to: "/admin", label: "Overview", icon: "◈" },
+      { to: "/admin/users", label: "User Management", icon: "⚑" },
+      { to: "/admin/matched-jobs", label: "Matched Jobs", icon: "✦" },
+      { to: "/job-discovery", label: "Job Discovery", icon: "⌕" },
+    ],
+  },
+  {
+    label: "Catalog & Ingestion",
+    items: [
+      { to: "/companies", label: "Companies", icon: "◫" },
+      { to: "/sources", label: "Sources", icon: "◎" },
+      { to: "/integrations", label: "Email Import", icon: "⇄" },
+    ],
+  },
+  {
+    label: "Account",
+    items: [
+      { to: "/admin/profile", label: "Profile", icon: "◉" },
+    ],
+  },
 ];
 
-const trailingLinks = [
-  { to: "/resumes", label: "Resumes" },
-  { to: "/analytics", label: "Analytics" },
-  { to: "/integrations", label: "Integrations" },
-  { to: "/profile", label: "Profile" },
-];
+function NavList({ groups, isActive, onNavigate, isAdmin, ctaTo, ctaLabel }) {
+  return (
+    <div className="flex flex-1 flex-col justify-between gap-6 overflow-y-auto px-3 py-4">
+      <div className="space-y-5">
+        <Link
+          to={ctaTo}
+          onClick={onNavigate}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-cyan-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-cyan-500"
+        >
+          <span>+</span>
+          <span>{ctaLabel}</span>
+        </Link>
+
+        {groups.map((group) => (
+          <div key={group.label}>
+            <p className="px-3 text-[11px] font-bold uppercase tracking-[0.18em] text-slate-400 dark:text-slate-500">
+              {group.label}
+            </p>
+            <div className="mt-1.5 space-y-1">
+              {group.items.map((item) => {
+                const active = isActive(item.to);
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onClick={onNavigate}
+                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-semibold transition ${
+                      active
+                        ? "bg-slate-950 text-white dark:bg-cyan-600 dark:text-white"
+                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                    }`}
+                  >
+                    <span className="w-4 text-center text-xs opacity-80" aria-hidden="true">
+                      {item.icon}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {isAdmin && (
+        <div className="rounded-2xl border border-rose-200/70 bg-rose-50/70 px-3 py-2.5 text-xs text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-200">
+          <p className="font-bold">Admin Mode</p>
+          <p className="mt-0.5 text-[11px] opacity-80">Jobs you add are published globally to all users.</p>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Navbar() {
   const location = useLocation();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [engineOpen, setEngineOpen] = useState(false);
-  const engineRef = useRef(null);
-  // Isolated page tests render the navigation without the application root.
-  // The optional fallback only clears memory there; the real app always uses
-  // AuthProvider and performs the server-side session revocation.
-  const { logout: endSession, isAdmin } = useAuth(false);
-  const visibleEngineLinks = engineLinks.filter((link) => !link.adminOnly || isAdmin);
-  const visibleTrailingLinks = isAdmin ? [...trailingLinks, { to: "/admin", label: "Admin" }] : trailingLinks;
+  const { logout: endSession, isAdmin, user } = useAuth(false);
+
+  const groups = isAdmin ? ADMIN_NAV_GROUPS : USER_NAV_GROUPS;
+  const homePath = isAdmin ? "/admin" : "/dashboard";
+  const ctaTo = isAdmin ? "/admin/add-job" : "/add-job";
+  const ctaLabel = isAdmin ? "Add Global Job" : "Add Job";
 
   const logout = async () => {
     await endSession();
@@ -50,173 +133,138 @@ function Navbar() {
   };
 
   const isActive = (to) => location.pathname === to;
-  const isEngineActive = visibleEngineLinks.some((link) => isActive(link.to));
 
   useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (engineRef.current && !engineRef.current.contains(e.target)) {
-        setEngineOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+    setMenuOpen(false);
+  }, [location.pathname]);
+
+  const initials = (user?.name || user?.email || "TT")
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-200/70 dark:border-slate-700/70 bg-white/80 dark:bg-slate-900/80 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
-        <Link to="/dashboard" className="flex items-center gap-2">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white">
-            TT
-          </span>
-          <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            TrackTrail
-          </span>
-        </Link>
-
-        <nav className="hidden items-center gap-1 xl:flex">
-          {primaryLinks.map((link) => (
-            <Link
-              key={link.to}
-              to={link.to}
-              className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
-                isActive(link.to)
-                  ? "bg-slate-950 text-white"
-                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-              }`}
-            >
-              {link.label}
-            </Link>
-          ))}
-
-          {/* Engine pages (jobs, match_scores, applications, companies) */}
-          <div className="relative" ref={engineRef}>
-            <button
-              type="button"
-              onClick={() => setEngineOpen((prev) => !prev)}
-              className={`flex items-center gap-1 rounded-full px-4 py-2 text-sm font-semibold transition ${
-                isEngineActive
-                  ? "bg-slate-950 text-white"
-                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-              }`}
-            >
-              Engine
-              <svg
-                className={`h-3.5 w-3.5 transition ${engineOpen ? "rotate-180" : ""}`}
-                viewBox="0 0 12 12"
-                fill="none"
-              >
-                <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-
-            {engineOpen && (
-              <div className="absolute right-0 top-full mt-2 w-56 overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 shadow-xl">
-                {visibleEngineLinks.map((link) => (
-                  <Link
-                    key={link.to}
-                    to={link.to}
-                    onClick={() => setEngineOpen(false)}
-                    className={`block rounded-xl px-3 py-2 text-sm font-semibold transition ${
-                      isActive(link.to)
-                        ? "bg-slate-950 text-white"
-                        : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    }`}
-                  >
-                    {link.label}
-                    <span
-                      className={`ml-2 text-[10px] font-medium ${
-                        isActive(link.to) ? "text-slate-300" : "text-slate-400 dark:text-slate-500"
-                      }`}
-                    >
-                      {link.hint}
-                    </span>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {visibleTrailingLinks.map((link) => (
-            <Link
-              key={link.to}
-              to={link.to}
-              className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
-                isActive(link.to)
-                  ? "bg-slate-950 text-white"
-                  : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-              }`}
-            >
-              {link.label}
-            </Link>
-          ))}
-
-          <Link
-            to="/add-job"
-            className="ml-2 rounded-full bg-cyan-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-cyan-500"
-          >
-            + Add Job
+    <>
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col lg:border-r lg:border-slate-200/80 lg:bg-white lg:dark:border-slate-800 lg:dark:bg-slate-900">
+        <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4 dark:border-slate-800">
+          <Link to={homePath} className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white dark:bg-cyan-600">
+              TT
+            </span>
+            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              TrackTrail
+            </span>
           </Link>
+          {isAdmin && (
+            <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-800 dark:bg-rose-950 dark:text-rose-300">
+              Admin
+            </span>
+          )}
+        </div>
 
-          <ThemeToggle className="ml-1" />
+        <NavList
+          groups={groups}
+          isActive={isActive}
+          onNavigate={undefined}
+          isAdmin={isAdmin}
+          ctaTo={ctaTo}
+          ctaLabel={ctaLabel}
+        />
 
-          <NotificationBell />
-
+        <div className="border-t border-slate-100 p-3 dark:border-slate-800">
+          <div className="mb-2 flex items-center gap-2.5 rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/60">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white dark:bg-slate-700">
+              {initials}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                {user?.name || (isAdmin ? "Administrator" : "Candidate")}
+              </p>
+              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                {user?.email || ""}
+              </p>
+            </div>
+          </div>
           <button
             onClick={logout}
-            className="ml-1 rounded-full border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-semibold text-slate-600 dark:text-slate-300 transition hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400"
+            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-slate-700 dark:text-slate-300 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
           >
             Logout
           </button>
-        </nav>
-
-        <div className="flex items-center gap-2 xl:hidden">
-          <ThemeToggle />
-          <NotificationBell />
-          <button
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700"
-            onClick={() => setMenuOpen((prev) => !prev)}
-            aria-label="Toggle menu"
-          >
-            <span className="text-lg">{menuOpen ? "✕" : "☰"}</span>
-          </button>
         </div>
-      </div>
+      </aside>
 
-      {menuOpen && (
-        <div className="border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 xl:hidden">
-          <div className="flex flex-col gap-1">
-            <Link
-              to="/add-job"
-              onClick={() => setMenuOpen(false)}
-              className="rounded-xl bg-cyan-600 px-4 py-2.5 text-sm font-semibold text-white"
-            >
-              + Add Job
+      {/* Top Utility Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/70 bg-white/85 backdrop-blur dark:border-slate-800 dark:bg-slate-900/85 lg:pl-64">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3 lg:hidden">
+            <Link to={homePath} className="flex items-center gap-2">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white dark:bg-cyan-600">
+                TT
+              </span>
+              <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                TrackTrail
+              </span>
             </Link>
-            {[...primaryLinks, ...visibleEngineLinks, ...visibleTrailingLinks].map((link) => (
-              <Link
-                key={link.to}
-                to={link.to}
-                onClick={() => setMenuOpen(false)}
-                className={`rounded-xl px-4 py-2.5 text-sm font-semibold ${
-                  isActive(link.to)
-                    ? "bg-slate-950 text-white"
-                    : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                }`}
-              >
-                {link.label}
-              </Link>
-            ))}
+            {isAdmin && (
+              <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-800 dark:bg-rose-950 dark:text-rose-300">
+                Admin
+              </span>
+            )}
+          </div>
+
+          <div className="hidden items-center gap-2 lg:flex">
+            <span className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400 dark:text-slate-500">
+              {isAdmin ? "Admin Control Center" : "Job Search Workspace"}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <ThemeToggle />
+            <NotificationBell />
             <button
+              type="button"
               onClick={logout}
-              className="rounded-xl px-4 py-2.5 text-left text-sm font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+              className="hidden rounded-full border border-slate-200 px-3.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-slate-700 dark:text-slate-300 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400 sm:inline-flex lg:hidden"
             >
               Logout
             </button>
+            <button
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200 lg:hidden"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-label="Toggle menu"
+            >
+              <span className="text-lg">{menuOpen ? "✕" : "☰"}</span>
+            </button>
           </div>
         </div>
-      )}
-    </header>
+
+        {/* Mobile / Tablet Drawer Menu */}
+        {menuOpen && (
+          <div className="max-h-[80vh] overflow-y-auto border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 lg:hidden">
+            <NavList
+              groups={groups}
+              isActive={isActive}
+              onNavigate={() => setMenuOpen(false)}
+              isAdmin={isAdmin}
+              ctaTo={ctaTo}
+              ctaLabel={ctaLabel}
+            />
+            <div className="border-t border-slate-100 pt-2 dark:border-slate-800">
+              <button
+                onClick={logout}
+                className="w-full rounded-xl px-4 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+              >
+                Logout
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+    </>
   );
 }
 
