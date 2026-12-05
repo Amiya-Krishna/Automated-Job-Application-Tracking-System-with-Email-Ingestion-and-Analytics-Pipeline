@@ -80,6 +80,7 @@ export function resolveDeepLink(raw: string): LinkResult {
   const STATIC = [
     '/',
     '/jobs',
+    '/job-history',
     '/applications',
     '/reminders',
     '/notifications',

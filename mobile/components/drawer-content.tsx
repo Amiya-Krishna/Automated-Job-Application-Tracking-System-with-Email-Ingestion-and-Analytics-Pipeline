@@ -26,6 +26,7 @@ interface MenuItem {
 const WORKSPACE: MenuItem[] = [
   { label: 'Dashboard', icon: '⌂', href: '/', tone: '#4F46E5' },
   { label: 'Jobs', icon: '◈', href: '/jobs', tone: '#2563EB' },
+  { label: 'Job History', icon: '◷', href: '/job-history', tone: '#7C3AED' },
   { label: 'Saved Jobs', icon: '★', href: '/saved-jobs', tone: '#CA8A04' },
   { label: 'Job Tracker', icon: '▣', href: '/applications', tone: '#0891B2' },
   { label: 'Reminders', icon: '◔', href: '/reminders', tone: '#D97706' },
@@ -38,6 +39,7 @@ const WORKSPACE: MenuItem[] = [
 const ADMIN_WORKSPACE: MenuItem[] = [
   { label: 'Admin Overview', icon: '⌂', href: '/', tone: '#4F46E5' },
   { label: 'System & Global Jobs', icon: '◈', href: '/admin-jobs', tone: '#2563EB' },
+  { label: 'Job History', icon: '◷', href: '/job-history', tone: '#0891B2' },
   { label: 'Add Global Job', icon: '+', href: '/admin/add-job', tone: '#0891B2' },
   { label: 'User Management', icon: '◎', href: '/admin-users', tone: '#7C3AED' },
   { label: 'Companies Directory', icon: '▥', href: '/companies', tone: '#0284C7' },
@@ -67,7 +69,7 @@ export function DrawerContent({ navigation }: DrawerContentComponentProps) {
   const go = (href: Href) => {
     // Analytics is a drawer screen: navigate through the router (keeps expo-router state in sync,
     // unlike navigation.navigate) after closing the drawer, same as every other item.
-    if (href === '/analytics') {
+    if (href === '/analytics' || href === '/job-history') {
       navigation.dispatch(DrawerActions.closeDrawer());
       router.navigate(href);
       return;

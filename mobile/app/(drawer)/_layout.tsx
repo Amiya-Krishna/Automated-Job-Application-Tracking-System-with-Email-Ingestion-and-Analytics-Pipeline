@@ -45,6 +45,7 @@ export default function DrawerLayout() {
         <Drawer.Screen name="resume-insights" options={{ title: 'Resume Insights' }} />
         <Drawer.Screen name="saved-jobs" options={{ title: 'Saved Jobs' }} />
       </Drawer.Protected>
+      <Drawer.Screen name="job-history" options={{ title: 'Job History' }} />
       <Drawer.Screen name="help" options={{ title: 'Help' }} />
       <Drawer.Screen name="about" options={{ title: 'About' }} />
     </Drawer>

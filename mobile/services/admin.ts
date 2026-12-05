@@ -194,7 +194,7 @@ export async function createAdminJob(input: CreateAdminJobInput): Promise<{ data
 }
 
 export async function deleteAdminJob(id: number): Promise<void> {
-  await api.delete(`/admin/jobs/${id}`);
+  await api.delete(`/jobs/history/${id}`);
 }
 
 export async function deleteAdminCompany(id: number): Promise<void> {
