@@ -234,6 +234,30 @@ function isExtensionPage(sender) {
   }
 }
 
+function defaultCapabilities(role) {
+  const isAdmin = role === "admin";
+  return {
+    role: isAdmin ? "admin" : "user",
+    portal: isAdmin ? "admin" : "user",
+    features: {
+      userDashboard: !isAdmin,
+      matchedJobs: !isAdmin,
+      bookmarks: !isAdmin,
+      applications: !isAdmin,
+      jobNotes: !isAdmin,
+      reminders: !isAdmin,
+      resumes: !isAdmin,
+      resumeTailoring: !isAdmin,
+      candidateProfile: !isAdmin,
+      personalAnalytics: !isAdmin,
+      gmailImport: true,
+      companies: true,
+      sources: true,
+      notifications: true,
+    },
+  };
+}
+
 // ---------- Gmail connect (same extension tab) ----------------------------
 // The extension tab itself is used for the entire OAuth navigation. We do NOT
 // use chrome.identity.launchWebAuthFlow(), because Chrome owns that UI in a
@@ -377,6 +401,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             if (err.code === "account_blocked") { sendResponse({ ok: true, loggedIn: false, user: null, expired: true, notice: err.message }); break; }
             if (err.code === "session_expired") { sendResponse({ ok: true, loggedIn: false, user: null, expired: true }); break; }
             throw err;
+          }
+          break;
+        }
+        case "GET_CAPABILITIES": {
+          const session = await getSession();
+          const role = session?.user?.role === "admin" ? "admin" : "user";
+          const fallback = defaultCapabilities(role);
+          if (!(await getToken())) {
+            sendResponse({ ok: true, capabilities: fallback });
+            break;
+          }
+          try {
+            const res = await apiJson("/auth/capabilities", { method: "GET" }, "Failed to load capabilities");
+            const caps = res?.data && res.data.features ? res.data : fallback;
+            sendResponse({ ok: true, capabilities: caps });
+          } catch {
+            // Retain role-based fallback on transient outage rather than removing features.
+            sendResponse({ ok: true, capabilities: fallback });
           }
           break;
         }

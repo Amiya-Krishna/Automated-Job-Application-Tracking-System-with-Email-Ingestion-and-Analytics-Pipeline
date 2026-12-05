@@ -13,6 +13,7 @@
   const NO_RETRY_CODES = new Set([
     "no_resume", "resume_unreadable", "jd_too_short", "validation", "forbidden",
     "no_matching_skills", "context_invalidated", "not_logged_in",
+    "admin_no_resumes", "admin_no_candidate_profile",
   ]);
 
   function describe(result, fallback) {
@@ -35,6 +36,14 @@
       const secs = Number(result.retryAfterSeconds);
       const wait = Number.isFinite(secs) && secs > 0 ? Math.ceil(secs) : null;
       return { ...base, kind: "rate-limited", retryAfterSeconds: wait, message: wait ? `Too many requests. Please wait ${wait} second${wait === 1 ? "" : "s"} and try again.` : "Too many requests. Please wait a moment and try again." };
+    }
+    if (code === "admin_no_resumes" || code === "admin_no_candidate_profile") {
+      return {
+        ...base,
+        kind: "validation",
+        retryable: false,
+        message: "This feature is only available for Candidate (user) accounts, not Administrators.",
+      };
     }
     if (code === "server_error") return { ...base, kind: "server" };
     if (code === "validation") return { ...base, kind: "validation", retryable: false };
