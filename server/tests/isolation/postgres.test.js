@@ -16,6 +16,7 @@ const skip = !URL_ && "set TEST_DATABASE_URL to run the real-Postgres ownership 
 
 const MIGRATION = fs.readFileSync(path.join(__dirname, "..", "..", "prisma", "migrations", "20261004000000_ownership_scopes_and_notifications", "migration.sql"), "utf8");
 const MIGRATION_ROLE_VIS = fs.readFileSync(path.join(__dirname, "..", "..", "prisma", "migrations", "20261204000000_role_based_visibility_and_user_features", "migration.sql"), "utf8");
+const MIGRATION_TRIGGER_FIX = fs.readFileSync(path.join(__dirname, "..", "..", "prisma", "migrations", "20261205000000_fix_private_job_scope_trigger_order", "migration.sql"), "utf8");
 
 // Minimal pre-migration shape of the tables the migration touches (old unique constraint included).
 const BASELINE = `
@@ -71,7 +72,9 @@ test("migration backfills legacy data, then is idempotent", { skip }, async () =
 
   await q(MIGRATION);
   await q(MIGRATION_ROLE_VIS);
+  await q(MIGRATION_TRIGGER_FIX);
   await q(MIGRATION_ROLE_VIS); // idempotent
+  await q(MIGRATION_TRIGGER_FIX); // idempotent
 
   const scopes = Object.fromEntries((await q(`SELECT name, scope FROM job_sources`)).rows.map((r) => [r.name, r.scope]));
   assert.deepEqual([scopes.manual, scopes.gmail, scopes.extension], ["private", "private", "private"]);
