@@ -23,6 +23,7 @@ const ROLLUP_SQL = `
   LEFT JOIN match_scores ms ON ms.job_id = j.id AND ms.method = 'tfidf'
   LEFT JOIN applications a ON a.job_id = j.id
   WHERE j.owner_user_id IS NULL  -- global catalog only; users' private jobs never enter a shared rollup
+    AND j.deleted_at IS NULL
   GROUP BY 1
   ON CONFLICT (day) DO UPDATE SET
       jobs_scraped = EXCLUDED.jobs_scraped,

@@ -29,7 +29,7 @@ const { visibleJobsWhere } = require("../services/visibility");
 // a user if and only if it would also show up in their Applied Jobs.
 async function ownsApplicationJob(userId, jobId) {
   const owned = await prisma.trackedJob.findFirst({
-    where: { userId, engineJobId: jobId },
+    where: { userId, engineJobId: jobId, deletedAt: null },
     select: { id: true },
   });
   return Boolean(owned);
@@ -84,7 +84,7 @@ router.post("/:jobId", async (req, res) => {
       // this tracked job's status and is now re-applying.
       trackedJob = await prisma.trackedJob.update({
         where: { id: trackedJob.id },
-        data: { status: "Applied" },
+        data: { status: "Applied", deletedAt: null, deletedBy: null, deletionReason: null },
       });
     } else {
       const data = {
@@ -150,7 +150,7 @@ router.get("/", async (req, res) => {
     const { status } = req.query;
 
     const owned = await prisma.trackedJob.findMany({
-      where: { userId: req.user.id, engineJobId: { not: null } },
+      where: { userId: req.user.id, engineJobId: { not: null }, deletedAt: null },
       select: { engineJobId: true },
     });
     const jobIds = owned.map((t) => t.engineJobId);

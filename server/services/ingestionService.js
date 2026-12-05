@@ -26,7 +26,7 @@ function resolveSourceType(sourceName, explicitSourceType) {
 
 async function scoreInlineBestEffort(jobId, ownerUserId) {
   try {
-    const { rows: jobRows } = await query("SELECT * FROM jobs WHERE id = $1", [jobId]);
+    const { rows: jobRows } = await query("SELECT * FROM jobs WHERE id = $1 AND deleted_at IS NULL", [jobId]);
     const job = jobRows[0];
     if (!job || String(job.description || "").trim().length < 20) return;
 
@@ -41,7 +41,7 @@ async function scoreInlineBestEffort(jobId, ownerUserId) {
     if (!profiles.length) return;
 
     const { rows: corpusRows } = await query(
-      "SELECT description FROM jobs WHERE id != $1 AND length(trim(description)) >= 20 AND (owner_user_id IS NULL OR owner_user_id = $2::int) ORDER BY scraped_at DESC LIMIT 200",
+      "SELECT description FROM jobs WHERE id != $1 AND deleted_at IS NULL AND length(trim(description)) >= 20 AND (owner_user_id IS NULL OR owner_user_id = $2::int) ORDER BY scraped_at DESC LIMIT 200",
       [jobId, ownerUserId || null],
     );
     const corpus = corpusRows.map((r) => r.description);
@@ -154,8 +154,8 @@ async function ingestJob(payload) {
     : null;
 
   const conflictTarget = visibility === VISIBILITY.PRIVATE
-    ? "(owner_user_id, source_id, external_job_id) WHERE owner_user_id IS NOT NULL"
-    : "(source_id, external_job_id) WHERE owner_user_id IS NULL";
+    ? "(owner_user_id, source_id, external_job_id) WHERE owner_user_id IS NOT NULL AND deleted_at IS NULL"
+    : "(source_id, external_job_id) WHERE owner_user_id IS NULL AND deleted_at IS NULL";
 
   const salaryText = typeof payload.salaryText === "string" && payload.salaryText.trim()
     ? payload.salaryText.trim().slice(0, 255)

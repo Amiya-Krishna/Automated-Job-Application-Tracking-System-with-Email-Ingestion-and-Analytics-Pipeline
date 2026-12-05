@@ -7,7 +7,7 @@ const realJobs = (userId, role = "user") => ({ AND: [visibleJobsWhere(userId, ro
 
 async function ownTrackedCompanyKeys(userId) {
   const rows = await prisma.trackedJob.findMany({
-    where: { userId },
+    where: { userId, deletedAt: null },
     select: { company: true },
     distinct: ["company"],
   });

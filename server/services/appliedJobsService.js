@@ -17,7 +17,7 @@ const prisma = require("../lib/prisma");
 
 async function getAppliedJobsForUser(userId) {
   const trackedJobs = await prisma.trackedJob.findMany({
-    where: { userId },
+    where: { userId, deletedAt: null },
     orderBy: { applicationDate: "desc" },
   });
 

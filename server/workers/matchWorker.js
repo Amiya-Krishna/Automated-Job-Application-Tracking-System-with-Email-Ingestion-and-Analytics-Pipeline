@@ -52,11 +52,11 @@ const matchWorker = new Worker(
   async (bullJob) => {
     const { jobId } = bullJob.data;
 
-    const { rows: jobRows } = await query("SELECT * FROM jobs WHERE id = $1", [
+    const { rows: jobRows } = await query("SELECT * FROM jobs WHERE id = $1 AND deleted_at IS NULL", [
       jobId,
     ]);
     const job = jobRows[0];
-    if (!job) throw new Error(`Job ${jobId} not found`);
+    if (!job) return { status: "skipped", reason: "deleted_or_not_found", jobId };
 
     if (String(job.description || "").trim().length < 20) {
       return { status: "skipped", reason: "insufficient_description", jobId };
@@ -91,7 +91,7 @@ const matchWorker = new Worker(
 
     // Small recent-corpus sample so TF-IDF's IDF reflects real term rarity.
     const { rows: corpusRows } = await query(
-      "SELECT description FROM jobs WHERE id != $1 AND length(trim(description)) >= 20 AND (owner_user_id IS NULL OR owner_user_id = $2::int) ORDER BY scraped_at DESC LIMIT 200",
+      "SELECT description FROM jobs WHERE id != $1 AND deleted_at IS NULL AND length(trim(description)) >= 20 AND (owner_user_id IS NULL OR owner_user_id = $2::int) ORDER BY scraped_at DESC LIMIT 200",
       [jobId, ownerUserId],
     );
     const corpus = corpusRows.map((r) => r.description);

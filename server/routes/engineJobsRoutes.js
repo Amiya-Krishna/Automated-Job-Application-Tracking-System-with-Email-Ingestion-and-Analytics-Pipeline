@@ -176,7 +176,7 @@ router.get("/", async (req, res) => {
       }
       if (prisma.trackedJob && typeof prisma.trackedJob.findMany === "function") {
         const tracked = await prisma.trackedJob.findMany({
-          where: { userId: req.user.id, engineJobId: { in: jobIds } },
+          where: { userId: req.user.id, engineJobId: { in: jobIds }, deletedAt: null },
           select: { id: true, engineJobId: true, status: true, applicationDate: true, interviewDate: true },
         }).catch(() => []);
         for (const t of tracked) trackedMap.set(String(t.engineJobId), t);
@@ -269,7 +269,7 @@ router.get("/:id", async (req, res) => {
         isBookmarked = Boolean(await prisma.savedJob.findFirst({ where: { userId: req.user.id, jobId: job.id }, select: { id: true } }).catch(() => null));
       }
       if (prisma.trackedJob && typeof prisma.trackedJob.findFirst === "function") {
-        trackedJob = await prisma.trackedJob.findFirst({ where: { userId: req.user.id, engineJobId: job.id } }).catch(() => null);
+        trackedJob = await prisma.trackedJob.findFirst({ where: { userId: req.user.id, engineJobId: job.id, deletedAt: null } }).catch(() => null);
       }
       if (prisma.jobNote && typeof prisma.jobNote.findMany === "function") {
         notes = await prisma.jobNote.findMany({ where: { userId: req.user.id, jobId: job.id }, orderBy: { updatedAt: "desc" } }).catch(() => []);

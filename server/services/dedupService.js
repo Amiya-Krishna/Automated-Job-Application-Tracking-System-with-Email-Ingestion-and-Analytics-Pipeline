@@ -53,7 +53,7 @@ async function findDuplicate(newJob) {
 
   const exact = await query(
     `SELECT id FROM jobs
-      WHERE content_hash = $1 AND ${scopeClause}
+      WHERE content_hash = $1 AND deleted_at IS NULL AND ${scopeClause}
       ORDER BY (owner_user_id IS NULL) DESC, id ASC
       LIMIT 1`,
     [hash, owner],
@@ -70,6 +70,7 @@ async function findDuplicate(newJob) {
   const candidates = await query(
     `SELECT id, normalized_title, description FROM jobs
      WHERE company_id = $1
+       AND deleted_at IS NULL
        AND ${candidatesScope}
        AND length(trim(description)) > 0
        AND ($2::timestamptz IS NULL OR posted_at BETWEEN $2::timestamptz - make_interval(days => $3::int)

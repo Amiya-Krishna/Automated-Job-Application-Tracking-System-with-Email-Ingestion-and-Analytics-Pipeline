@@ -100,7 +100,8 @@ router.get("/funnel", async (req, res) => {
           SELECT count(DISTINCT ms.job_id) AS matched
           FROM match_scores ms
           JOIN user_profile up ON up.id = ms.profile_id
-          WHERE up.user_id = $1 AND ms.score >= 70
+          JOIN jobs j ON j.id = ms.job_id
+          WHERE up.user_id = $1 AND ms.score >= 70 AND j.deleted_at IS NULL
        ),
        tracked AS (
           SELECT
@@ -108,7 +109,7 @@ router.get("/funnel", async (req, res) => {
               count(*) FILTER (WHERE status IN ('Interview', 'Interview Scheduled')) AS interview,
               count(*) FILTER (WHERE status IN ('Offer', 'Offer Received')) AS offer
           FROM tracked_jobs
-          WHERE user_id = $1
+          WHERE user_id = $1 AND deleted_at IS NULL
        )
        SELECT matched.matched, tracked.applied, tracked.interview, tracked.offer
        FROM matched, tracked`,

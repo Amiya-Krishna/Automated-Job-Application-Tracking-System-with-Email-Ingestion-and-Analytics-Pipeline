@@ -38,7 +38,7 @@ router.get("/", async (req, res) => {
         },
       }),
       prisma.trackedJob.findMany({
-        where: { userId: req.user.id, engineJobId: { in: jobIds } },
+        where: { userId: req.user.id, engineJobId: { in: jobIds }, deletedAt: null },
         select: { id: true, engineJobId: true, status: true, applicationDate: true, interviewDate: true },
       }).catch(() => []),
     ]);

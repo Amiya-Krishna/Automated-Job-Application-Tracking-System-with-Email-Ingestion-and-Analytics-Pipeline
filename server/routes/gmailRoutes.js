@@ -286,7 +286,7 @@ router.post("/import", auth, async (req, res) => {
 
     if (body.messageId) {
       const existing = await prisma.trackedJob.findFirst({
-        where: { userId: req.user.id, sourceName: "gmail", externalJobId: String(body.messageId) },
+        where: { userId: req.user.id, sourceName: "gmail", externalJobId: String(body.messageId), deletedAt: null },
       });
       if (existing) return res.status(200).json({ ...existing, duplicate: true });
     }
@@ -409,7 +409,7 @@ router.get("/scan", auth, async (req, res) => {
 
     const importedRows = details.length
       ? await prisma.trackedJob.findMany({
-          where: { userId: req.user.id, sourceName: "gmail", externalJobId: { in: details.map((d) => d.id) } },
+          where: { userId: req.user.id, sourceName: "gmail", deletedAt: null, externalJobId: { in: details.map((d) => d.id) } },
           select: { externalJobId: true },
         })
       : [];

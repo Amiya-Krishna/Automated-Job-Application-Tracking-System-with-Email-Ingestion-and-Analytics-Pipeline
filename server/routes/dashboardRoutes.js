@@ -33,7 +33,7 @@ router.get("/summary", async (req, res) => {
       totalMatchedJobs,
     ] = await Promise.all([
       safeCall(() => prisma.jobs.count({ where: { AND: [visWhere, { status: { not: "duplicate" } }] } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { visibility: "GLOBAL", owner_user_id: null, status: { not: "duplicate" } } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { visibility: "GLOBAL", owner_user_id: null, deleted_at: null, status: { not: "duplicate" } } }), 0),
       safeCall(async () => {
         const savedRows = await prisma.savedJob.findMany({
           where: { userId },
@@ -51,12 +51,12 @@ router.get("/summary", async (req, res) => {
         });
       }, 0),
       safeCall(() => prisma.trackedJob.findMany({
-        where: { userId },
+        where: { userId, deletedAt: null },
         orderBy: { applicationDate: "desc" },
       }), []),
-      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, source_type: "MANUAL", status: { not: "duplicate" } } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, source_type: "EMAIL", status: { not: "duplicate" } } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, source_type: "BROWSER_EXTENSION", status: { not: "duplicate" } } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, deleted_at: null, source_type: "MANUAL", status: { not: "duplicate" } } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, deleted_at: null, source_type: "EMAIL", status: { not: "duplicate" } } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, deleted_at: null, source_type: "BROWSER_EXTENSION", status: { not: "duplicate" } } }), 0),
       safeCall(() => prisma.jobs.findMany({
         where: { AND: [visWhere, { status: { not: "duplicate" } }] },
         include: {

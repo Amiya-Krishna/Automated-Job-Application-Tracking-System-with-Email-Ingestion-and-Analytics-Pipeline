@@ -92,7 +92,12 @@ async function loadTopMatches(prisma, userId, now) {
   const profile = await prisma.user_profile.findUnique({ where: { user_id: userId }, select: { id: true } });
   if (!profile) return [];
   const rows = await prisma.match_scores.findMany({
-    where: { profile_id: profile.id, score: { gte: JOB_MIN_SCORE() }, scored_at: { gte: new Date(now.getTime() - 24 * 3600 * 1000) } },
+    where: {
+      profile_id: profile.id,
+      score: { gte: JOB_MIN_SCORE() },
+      scored_at: { gte: new Date(now.getTime() - 24 * 3600 * 1000) },
+      jobs: { deleted_at: null },
+    },
     orderBy: { score: "desc" },
     take: 3,
     select: { jobs: { select: { id: true, title: true } } },
@@ -115,7 +120,7 @@ async function runReminders({ prisma = require("../lib/prisma"), sendToUser = re
         const prefs = await prisma.notificationPreference.findUnique({ where: { userId } });
         if (prefs && !prefs.pushEnabled) continue;
         const trackedJobs = await prisma.trackedJob.findMany({
-          where: { userId, OR: [{ status: "Interview" }, { status: "Interview Scheduled" }, { status: "Applied" }, { status: null }] },
+          where: { userId, deletedAt: null, OR: [{ status: "Interview" }, { status: "Interview Scheduled" }, { status: "Applied" }, { status: null }] },
           select: { id: true, company: true, role: true, status: true, interviewDate: true, applicationDate: true },
           take: 500,
         });

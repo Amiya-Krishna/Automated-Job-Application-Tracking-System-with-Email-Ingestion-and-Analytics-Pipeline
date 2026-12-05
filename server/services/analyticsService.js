@@ -42,6 +42,7 @@ WITH scoped AS (
   SELECT status, application_date, updated_at
   FROM tracked_jobs
   WHERE user_id = $1
+    AND deleted_at IS NULL
     AND application_date >= current_date - $2::int
 )
 SELECT

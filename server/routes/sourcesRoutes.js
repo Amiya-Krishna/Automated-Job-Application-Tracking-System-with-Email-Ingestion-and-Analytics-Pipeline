@@ -33,10 +33,11 @@ const scopeFor = (aud) => (aud === "admin" ? "global" : "private");
 // applied from the catalog (no engine_job_id) still belong to Extension.
 function trackedWhere(userId, sourceName) {
   const key = String(sourceName).toLowerCase();
-  if (key === "manual") return { userId, OR: [{ sourceName: "manual" }, { sourceName: null }] };
-  if (key === "gmail") return { userId, sourceName: "gmail" };
+  if (key === "manual") return { userId, deletedAt: null, OR: [{ sourceName: "manual" }, { sourceName: null }] };
+  if (key === "gmail") return { userId, deletedAt: null, sourceName: "gmail" };
   return {
     userId,
+    deletedAt: null,
     OR: [
       { sourceName: "extension" },
       { sourceName: { in: [...GLOBAL_SOURCES] }, engineJobId: null },
@@ -55,7 +56,7 @@ router.get("/", async (req, res) => {
     if (req.audience === "admin") {
       const grouped = await prisma.jobs.groupBy({
         by: ["source_id"],
-        where: { owner_user_id: null, status: { not: "duplicate" } },
+        where: { owner_user_id: null, deleted_at: null, status: { not: "duplicate" } },
         _count: { _all: true },
       });
       const bySource = new Map(grouped.map((g) => [g.source_id, g._count._all]));
@@ -97,7 +98,7 @@ router.get("/:id", async (req, res) => {
 
     if (req.audience === "admin") {
       const jobs = await prisma.jobs.findMany({
-        where: { source_id: source.id, owner_user_id: null, status: { not: "duplicate" } },
+        where: { source_id: source.id, owner_user_id: null, deleted_at: null, status: { not: "duplicate" } },
         select: {
           id: true, title: true, status: true, location: true, posted_at: true, source_url: true,
           companies: { select: { name: true } },
