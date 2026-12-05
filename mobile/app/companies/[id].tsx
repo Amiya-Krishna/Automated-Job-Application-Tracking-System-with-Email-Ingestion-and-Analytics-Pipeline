@@ -1,8 +1,9 @@
 import * as WebBrowser from 'expo-web-browser';
-import { useLocalSearchParams } from 'expo-router';
-import { FlatList, StyleSheet } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Alert, FlatList, Pressable, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Button } from '@/components/button';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
 import { LoadingState } from '@/components/loading-state';
@@ -10,15 +11,39 @@ import { StatusBadge } from '@/components/status-badge';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useAdminJobMutations } from '@/hooks/use-admin';
+import { useAuth } from '@/hooks/use-auth';
 import { useCompanyDetail } from '@/hooks/use-companies';
 import type { CompanyDetailJob } from '@/types/companies';
+import { ApiError } from '@/types/api';
 import { formatDate } from '@/utils/format';
 
 export default function CompanyDetailScreen() {
+  const { isAdmin, can } = useAuth();
+  const { removeCompany } = useAdminJobMutations();
   const { id } = useLocalSearchParams<{ id: string }>();
   const companyId = Number(id);
 
   const { data: company, isLoading, isError, error, refetch } = useCompanyDetail(companyId);
+
+  const confirmDeleteCompany = () => {
+    if (!company) return;
+    Alert.alert('Delete company?', `Remove ${company.name} from the directory?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await removeCompany.mutateAsync(companyId);
+            router.back();
+          } catch (err) {
+            Alert.alert('Delete failed', err instanceof ApiError ? err.message : 'Unable to delete company.');
+          }
+        },
+      },
+    ]);
+  };
 
   if (isLoading) {
     return <LoadingState label="Loading company…" />;
@@ -54,10 +79,20 @@ export default function CompanyDetailScreen() {
               <ThemedText type="small" themeColor="textSecondary">
                 {company.jobs.length} recent job{company.jobs.length === 1 ? '' : 's'} scraped
               </ThemedText>
+              {isAdmin && can('adminDeleteCompanies') ? (
+                <Button
+                  label="Remove Company"
+                  size="sm"
+                  variant="danger"
+                  loading={removeCompany.isPending}
+                  onPress={confirmDeleteCompany}
+                />
+              ) : null}
             </ThemedView>
           }
           renderItem={({ item }) => (
-            <ThemedView type="backgroundElement" style={styles.jobCard}>
+            <Pressable onPress={() => router.push({ pathname: '/job/[id]', params: { id: String(item.id) } })}>
+              <ThemedView type="backgroundElement" style={styles.jobCard}>
               <ThemedText type="smallBold" numberOfLines={2}>
                 {item.title}
               </ThemedText>
@@ -79,6 +114,7 @@ export default function CompanyDetailScreen() {
                 View posting ↗
               </ThemedText>
             </ThemedView>
+            </Pressable>
           )}
           ItemSeparatorComponent={() => <ThemedView style={{ height: Spacing.two }} />}
           ListEmptyComponent={

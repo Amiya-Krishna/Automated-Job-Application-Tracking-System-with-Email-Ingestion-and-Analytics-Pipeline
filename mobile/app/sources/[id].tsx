@@ -1,8 +1,9 @@
 import * as WebBrowser from 'expo-web-browser';
-import { useLocalSearchParams } from 'expo-router';
-import { FlatList, StyleSheet } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Alert, FlatList, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Button } from '@/components/button';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
 import { LoadingState } from '@/components/loading-state';
@@ -10,7 +11,10 @@ import { StatusBadge } from '@/components/status-badge';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useAdminJobMutations } from '@/hooks/use-admin';
+import { useAuth } from '@/hooks/use-auth';
 import { useSourceDetail } from '@/hooks/use-sources';
+import { ApiError } from '@/types/api';
 import type { JobSourceDetailJob, JobSourceDetailTrackedJob } from '@/types/sources';
 import { formatDate } from '@/utils/format';
 
@@ -25,10 +29,31 @@ function isEngineJobRow(
 }
 
 export default function SourceDetailScreen() {
+  const { isAdmin, can } = useAuth();
+  const { removeSource } = useAdminJobMutations();
   const { id } = useLocalSearchParams<{ id: string }>();
   const sourceId = Number(id);
 
   const { data: source, isLoading, isError, error, refetch } = useSourceDetail(sourceId);
+
+  const confirmDeleteSource = () => {
+    if (!source) return;
+    Alert.alert('Delete source?', `Remove source "${source.name}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await removeSource.mutateAsync(sourceId);
+            router.back();
+          } catch (err) {
+            Alert.alert('Delete failed', err instanceof ApiError ? err.message : 'Unable to delete source.');
+          }
+        },
+      },
+    ]);
+  };
 
   if (isLoading) {
     return <LoadingState label="Loading source…" />;
@@ -74,6 +99,15 @@ export default function SourceDetailScreen() {
                   ? `${rows.length} recently scraped job${rows.length === 1 ? '' : 's'}`
                   : `${rows.length} of your applications from this source`}
               </ThemedText>
+              {isAdmin && can('adminDeleteSources') ? (
+                <Button
+                  label="Remove Source"
+                  size="sm"
+                  variant="danger"
+                  loading={removeSource.isPending}
+                  onPress={confirmDeleteSource}
+                />
+              ) : null}
             </ThemedView>
           }
           renderItem={({ item }) =>
