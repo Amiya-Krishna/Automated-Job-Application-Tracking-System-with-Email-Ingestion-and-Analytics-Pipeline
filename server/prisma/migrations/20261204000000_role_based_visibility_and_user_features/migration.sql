@@ -109,11 +109,13 @@ BEGIN
   IF NEW.visibility = 'GLOBAL' AND (NEW.owner_user_id IS NOT NULL OR NEW.created_by_role <> 'ADMIN') THEN
     RAISE EXCEPTION 'GLOBAL jobs must be ADMIN-created and have owner_user_id IS NULL' USING ERRCODE = '23514';
   END IF;
-  IF TG_OP = 'UPDATE' AND OLD.owner_user_id IS DISTINCT FROM NEW.owner_user_id AND OLD.owner_user_id IS NOT NULL THEN
-    RAISE EXCEPTION 'a private job cannot change owner' USING ERRCODE = '23514';
-  END IF;
+  -- Check the irreversible visibility transition before the owner mutation. A request
+  -- that attempts both changes must report the more important isolation violation.
   IF TG_OP = 'UPDATE' AND OLD.visibility = 'PRIVATE' AND NEW.visibility = 'GLOBAL' THEN
     RAISE EXCEPTION 'a private job cannot become global' USING ERRCODE = '23514';
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.owner_user_id IS DISTINCT FROM NEW.owner_user_id AND OLD.owner_user_id IS NOT NULL THEN
+    RAISE EXCEPTION 'a private job cannot change owner' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END;
