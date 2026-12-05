@@ -6,26 +6,25 @@ import {
   applyToEngineJob,
   createTrackedJob,
   deleteTrackedJob,
+  getApplicationHistory,
   getAppliedJobs,
   getEngineApplications,
   recordEngineOutcome,
   submitEngineApplication,
+  trackEngineJob,
   updateTrackedJob,
 } from '@/services/applications';
 import { emitNotificationEvent } from '@/services/notifications';
 import type { CreateApplicationInput, OutcomeStatus, UpdateApplicationInput } from '@/types/applications';
 
 export function useApplications() {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
 
   return useQuery({
     queryKey: ['applications'],
     queryFn: getAppliedJobs,
-    // Never fires while hydrating/unauthenticated — avoids the exact
-    // "authenticated API requests during hydration" race Step 4 was
-    // built to prevent, and avoids firing once more right as logout
-    // clears the cache.
-    enabled: status === 'authenticated',
+    // Never fires while hydrating/unauthenticated or for Admin accounts (403 on tracking).
+    enabled: status === 'authenticated' && !isAdmin && can('applications'),
   });
 }
 
@@ -58,12 +57,12 @@ export function useApplication(trackedJobId: number) {
  * `engineJobId` to look up.
  */
 export function useEngineApplicationForJob(engineJobId: number | null) {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
 
   return useQuery({
     queryKey: ['applications', 'engine'],
     queryFn: () => getEngineApplications(),
-    enabled: status === 'authenticated' && engineJobId !== null,
+    enabled: status === 'authenticated' && !isAdmin && can('applications') && engineJobId !== null,
     select: (data) => data.find((item) => item.job_id === engineJobId) ?? null,
   });
 }
@@ -84,12 +83,12 @@ export function useEngineApplicationForJob(engineJobId: number | null) {
  * of the same one.
  */
 export function useEngineApplications(status?: OutcomeStatus | 'pending' | 'applied') {
-  const { status: authStatus } = useAuth();
+  const { status: authStatus, isAdmin, can } = useAuth();
 
   return useQuery({
     queryKey: status ? ['applications', 'engine', status] : ['applications', 'engine'],
     queryFn: () => getEngineApplications(status),
-    enabled: authStatus === 'authenticated',
+    enabled: authStatus === 'authenticated' && !isAdmin && can('applications'),
   });
 }
 
@@ -106,10 +105,44 @@ export function useEngineApplications(status?: OutcomeStatus | 'pending' | 'appl
 function invalidateApplicationEffects(queryClient: ReturnType<typeof useQueryClient>) {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['applications'] }),
-    // Prefix match (default `exact: false`) covers both
-    // ['analytics','summary', rangeDays] and ['analytics','funnel'].
     queryClient.invalidateQueries({ queryKey: ['analytics'] }),
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+    queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+    queryClient.invalidateQueries({ queryKey: ['bookmarks'] }),
   ]);
+}
+
+export function useApplicationHistory(trackedJobId: number) {
+  const { status, isAdmin, can } = useAuth();
+
+  return useQuery({
+    queryKey: ['applications', 'history', trackedJobId],
+    queryFn: () => getApplicationHistory(trackedJobId),
+    enabled: status === 'authenticated' && !isAdmin && can('applications') && Number.isFinite(trackedJobId),
+  });
+}
+
+export function useTrackEngineJob() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      jobId,
+      input,
+    }: {
+      jobId: number;
+      input?: { status?: string; notes?: string; interviewDate?: string | null; applicationDate?: string };
+    }) => trackEngineJob(jobId, input),
+    onSuccess: (result) => {
+      emitNotificationEvent({
+        type: 'application_submitted',
+        role: result.role,
+        company: result.company,
+        trackedJobId: result.id,
+      });
+      return invalidateApplicationEffects(queryClient);
+    },
+  });
 }
 
 export function useCreateApplication() {

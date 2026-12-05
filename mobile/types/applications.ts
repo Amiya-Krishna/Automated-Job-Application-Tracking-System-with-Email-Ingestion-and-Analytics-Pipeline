@@ -21,25 +21,24 @@ export interface AppliedJob {
   title: string;
   company: string;
   location: string | null;
-  status: string; // e.g. "Applied" | "Interview" | "Offer" | "Rejected" — not a strict enum in the backend, see jobRoutes.js
+  remoteType?: string | null;
+  experienceLevel?: string | null;
+  jobType?: string | null;
+  salaryText?: string | null;
+  status: string; // e.g. "Interested" | "Applied" | "Interview Scheduled" | "Assessment" | "Offer Received" | "Rejected" | "Withdrawn"
   source: string; // "manual" | "extension" | "gmail" | ... — whatever sourceName was set to
+  platform?: string | null;
   appliedDate: string; // tracked_jobs.application_date, a DATE column -> ISO date string
   interviewDate: string | null;
   notes: string | null;
-  /**
-   * A match_scores.score value, which Prisma returns as a Decimal and
-   * therefore serializes to a JSON string (see utils/format.ts's
-   * toNumber() for why) — or the number 0-100 if the backend's
-   * `Number(s.score)` cast already ran (it does, in
-   * appliedJobsService.js: `Number(s.score)`), so this one field is
-   * already a plain number by the time it reaches the client. Kept as
-   * `number | null` accordingly — null when the job never entered the
-   * matching pipeline.
-   */
+  updatedAt?: string | null;
   matchScore: number | null;
   sourceUrl: string | null;
   engineJobId: string | null;
   engineApplicationStatus: string | null;
+  notesCount?: number;
+  remindersCount?: number;
+  historyCount?: number;
 }
 
 /**
@@ -102,6 +101,11 @@ export interface TrackedJobInput {
   externalJobId?: string | null;
   description?: string | null;
   location?: string | null;
+  remoteType?: string | null;
+  experienceLevel?: string | null;
+  jobType?: string | null;
+  salaryText?: string | null;
+  skills?: string[];
 }
 
 export type CreateApplicationInput = TrackedJobInput &
@@ -120,8 +124,29 @@ export type UpdateApplicationInput = TrackedJobInput;
  * mobile UI is restricted to them too rather than allowing arbitrary
  * free text that the rest of the app wouldn't recognize.
  */
-export const TRACKED_JOB_STATUSES = ['Applied', 'Interview', 'Offer', 'Rejected'] as const;
-export type TrackedJobStatus = (typeof TRACKED_JOB_STATUSES)[number];
+/**
+ * Canonical tracked job lifecycle statuses matching Web AppliedJobs.jsx and
+ * backend tracking/history workflows. Legacy "Interview"/"Offer"/"Wishlist"
+ * labels remain tolerated on existing rows.
+ */
+export const TRACKED_JOB_STATUSES = [
+  'Interested',
+  'Applied',
+  'Interview Scheduled',
+  'Assessment',
+  'Offer Received',
+  'Rejected',
+  'Withdrawn',
+] as const;
+export type TrackedJobStatus = (typeof TRACKED_JOB_STATUSES)[number] | 'Interview' | 'Offer' | 'Wishlist';
+
+export interface ApplicationHistoryEntry {
+  id: number;
+  previousStatus: string | null;
+  newStatus: string;
+  note: string | null;
+  createdAt: string;
+}
 
 /**
  * GET /api/applications -> { data: EngineApplication[] }

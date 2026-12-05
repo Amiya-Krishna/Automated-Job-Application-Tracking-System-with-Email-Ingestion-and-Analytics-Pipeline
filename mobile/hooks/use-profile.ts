@@ -5,12 +5,12 @@ import { getProfile, updateProfile } from '@/services/profile';
 import { emitNotificationEvent } from '@/services/notifications';
 
 export function useProfile() {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
 
   return useQuery({
     queryKey: ['profile'],
     queryFn: getProfile,
-    enabled: status === 'authenticated',
+    enabled: status === 'authenticated' && !isAdmin && can('candidateProfile'),
   });
 }
 

@@ -46,10 +46,29 @@ export interface EngineJob {
   description: string;
   location: string | null;
   remote_type: string | null;
-  /**
-   * Raw job_sources.id FK. The human-readable source name is `job_sources.name` below (the API
-   * includes it so normal users never need the admin-only Sources catalog).
-   */
+  remoteType?: string | null;
+  experience_level?: string | null;
+  experienceLevel?: string | null;
+  job_type?: string | null;
+  jobType?: string | null;
+  salary_text?: string | null;
+  salaryText?: string | null;
+  skills?: string[];
+  visibility?: 'GLOBAL' | 'PRIVATE' | string;
+  createdByRole?: 'ADMIN' | 'USER' | string;
+  created_by_role?: 'ADMIN' | 'USER' | string;
+  sourceType?: string;
+  source_type?: string;
+  isOwner?: boolean;
+  isBookmarked?: boolean;
+  trackedJob?: {
+    id: number;
+    status: string | null;
+    applicationDate?: string | null;
+    interviewDate?: string | null;
+  } | null;
+  notesCount?: number;
+  remindersCount?: number;
   source_id: number | null;
   source_url: string;
   external_job_id: string | null;
@@ -85,6 +104,16 @@ export interface EngineJobsMeta {
 export interface EngineJobsListParams {
   status?: string;
   minScore?: number;
+  search?: string;
+  q?: string;
+  location?: string;
+  remoteType?: string;
+  experienceLevel?: string;
+  jobType?: string;
+  source?: string;
+  visibility?: 'GLOBAL' | 'PRIVATE' | string;
+  bookmarked?: boolean;
+  sort?: 'newest' | 'score' | 'company' | string;
   page?: number;
   pageSize?: number;
 }

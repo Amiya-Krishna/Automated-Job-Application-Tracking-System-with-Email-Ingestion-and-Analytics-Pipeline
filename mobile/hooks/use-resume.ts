@@ -31,21 +31,21 @@ import type {
 
 /** The resume TrackTrail will tailor (original — never modified). */
 export function useCurrentResume() {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
   return useQuery({
     queryKey: ["resume", "current"],
     queryFn: getCurrentResume,
-    enabled: status === "authenticated",
+    enabled: status === "authenticated" && !isAdmin && can("resumes"),
   });
 }
 
 /** All resumes (active flagged) — the same records the web client and the extension show. */
 export function useResumes() {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
   return useQuery({
     queryKey: ["resume", "list"],
     queryFn: listResumes,
-    enabled: status === "authenticated",
+    enabled: status === "authenticated" && !isAdmin && can("resumes"),
   });
 }
 
@@ -84,11 +84,11 @@ export function useUploadResume() {
 
 /** One resume's parsed text (`GET /resume/resumes/:id`) — the same record listResumes summarises. */
 export function useResumeDetail(id: number | null) {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
   return useQuery({
     queryKey: ["resume", "detail", id],
     queryFn: () => getResumeDetail(id as number),
-    enabled: status === "authenticated" && id !== null,
+    enabled: status === "authenticated" && !isAdmin && can("resumes") && id !== null,
   });
 }
 
@@ -103,11 +103,11 @@ export function useCachedMatchAnalysis(
   jobKey: string | null,
   resumeId?: number,
 ) {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
   return useQuery({
     queryKey: ["resume", "cachedAnalysis", jobKey, resumeId ?? null],
     queryFn: () => getMatchAnalysis(jobKey as string, resumeId),
-    enabled: status === "authenticated" && jobKey !== null,
+    enabled: status === "authenticated" && !isAdmin && can("resumes") && jobKey !== null,
     retry: false,
   });
 }
@@ -138,20 +138,20 @@ export function useDeleteResume() {
 }
 
 export function useVersions() {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
   return useQuery({
     queryKey: ["resume", "versions"],
     queryFn: listVersions,
-    enabled: status === "authenticated",
+    enabled: status === "authenticated" && !isAdmin && can("resumes"),
   });
 }
 
 export function useVersion(id: number | null) {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
   return useQuery({
     queryKey: ["resume", "version", id],
     queryFn: () => getVersion(id as number),
-    enabled: status === "authenticated" && id !== null,
+    enabled: status === "authenticated" && !isAdmin && can("resumes") && id !== null,
   });
 }
 
@@ -161,11 +161,11 @@ export function useVersion(id: number | null) {
  * short") is an answer, not a transient failure.
  */
 export function useJobAnalysis(job: ResumeJobInput | null, resumeId?: number) {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
   return useQuery({
     queryKey: ["resume", "analysis", job, resumeId ?? null],
     queryFn: () => analyzeJob(job as ResumeJobInput, resumeId),
-    enabled: status === "authenticated" && job !== null,
+    enabled: status === "authenticated" && !isAdmin && can("resumeTailoring") && job !== null,
     retry: false,
   });
 }

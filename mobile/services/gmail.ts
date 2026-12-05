@@ -36,7 +36,34 @@ export async function disconnectGmail(): Promise<void> {
  * application happens client-side (utils/email-parser.ts), same as the
  * web client.
  */
+export interface GmailScanDetailedResult {
+  messages: GmailScanMessage[];
+  stats?: {
+    totalFetched?: number;
+    relevantCount?: number;
+    filteredOutCount?: number;
+  };
+}
+
 export async function scanGmailInbox(): Promise<GmailScanMessage[]> {
   const { data } = await api.get<{ messages: GmailScanMessage[] }>('/gmail/scan');
   return data.messages;
+}
+
+export async function scanGmailInboxDetailed(): Promise<GmailScanDetailedResult> {
+  const { data } = await api.get<GmailScanDetailedResult>('/gmail/scan');
+  return data;
+}
+
+export async function importGmailJob(input: {
+  company: string;
+  role: string;
+  status?: string;
+  interviewDate?: string | null;
+  notes?: string | null;
+  sourceUrl?: string | null;
+  applicationDate?: string | null;
+}): Promise<unknown> {
+  const { data } = await api.post('/gmail/import', input);
+  return data;
 }

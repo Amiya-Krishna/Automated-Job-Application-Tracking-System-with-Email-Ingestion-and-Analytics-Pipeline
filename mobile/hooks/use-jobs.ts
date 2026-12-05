@@ -5,12 +5,12 @@ import { getEngineJob, getEngineJobs } from '@/services/jobs';
 import type { EngineJobsListParams } from '@/types/jobs';
 
 export function useJobs(params: EngineJobsListParams = {}) {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
 
   return useQuery({
     queryKey: ['jobs', params],
     queryFn: () => getEngineJobs(params),
-    enabled: status === 'authenticated',
+    enabled: status === 'authenticated' && !isAdmin && can('matchedJobs'),
   });
 }
 
@@ -33,7 +33,7 @@ export function useJob(id: number) {
  * support rather than inventing client-side pagination.
  */
 export function useJobsInfinite(params: Omit<EngineJobsListParams, 'page'> = {}) {
-  const { status } = useAuth();
+  const { status, isAdmin, can } = useAuth();
   const pageSize = params.pageSize ?? 25;
 
   return useInfiniteQuery({
@@ -44,6 +44,6 @@ export function useJobsInfinite(params: Omit<EngineJobsListParams, 'page'> = {})
       const loadedSoFar = lastPage.meta.page * lastPage.meta.pageSize;
       return loadedSoFar < lastPage.meta.total ? lastPage.meta.page + 1 : undefined;
     },
-    enabled: status === 'authenticated',
+    enabled: status === 'authenticated' && !isAdmin && can('matchedJobs'),
   });
 }

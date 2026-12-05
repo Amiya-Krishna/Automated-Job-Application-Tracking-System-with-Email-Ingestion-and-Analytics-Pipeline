@@ -1,5 +1,6 @@
 import { api } from '@/services/api';
 import type {
+  ApplicationHistoryEntry,
   AppliedJob,
   CreateApplicationInput,
   EngineApplication,
@@ -57,8 +58,24 @@ export async function updateTrackedJob(
  * backend ownership check every other job mutation here relies on).
  * Mirrors the web client's `api.delete(`/jobs/${id}`)` in AppliedJobs.jsx.
  */
+/** DELETE /api/jobs/:id */
 export async function deleteTrackedJob(trackedJobId: number): Promise<void> {
   await api.delete(`/jobs/${trackedJobId}`);
+}
+
+/** POST /api/jobs/track/:jobId — User-only quick track for any visible job. */
+export async function trackEngineJob(
+  jobId: number,
+  input: { status?: string; notes?: string; interviewDate?: string | null; applicationDate?: string } = {},
+): Promise<TrackedJobRecord> {
+  const { data } = await api.post<{ data: TrackedJobRecord }>(`/jobs/track/${jobId}`, input);
+  return data.data;
+}
+
+/** GET /api/jobs/:id/history — Lifecycle status timeline for a tracked job. */
+export async function getApplicationHistory(trackedJobId: number): Promise<ApplicationHistoryEntry[]> {
+  const { data } = await api.get<{ data: ApplicationHistoryEntry[] }>(`/jobs/${trackedJobId}/history`);
+  return Array.isArray(data?.data) ? data.data : [];
 }
 
 /**
