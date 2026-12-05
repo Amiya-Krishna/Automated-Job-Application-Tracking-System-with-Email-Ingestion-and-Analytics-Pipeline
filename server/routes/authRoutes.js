@@ -10,6 +10,7 @@ const sessions = require("../lib/sessions");
 const { isActive, sendBlocked, tokenVersionOf, BLOCKED_CODE, BLOCKED_MESSAGE, DELETED_MESSAGE } = require("../lib/accountStatus");
 const { deleteUserAccount, LastAdminError } = require("../services/accountDeletion");
 const { logSystemActivity } = require("../services/systemActivityService");
+const { buildCapabilitiesForRole } = require("../services/capabilities");
 
 const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
@@ -300,6 +301,11 @@ router.get("/me", authMiddleware, async (req, res) => {
     console.error(`[auth] request failed: ${(error && (error.code || error.name)) || "unknown"}`);
     res.status(500).json({ message: "Something went wrong. Please try again." });
   }
+});
+
+// CAPABILITIES — authoritative role-based feature availability for mobile & extension clients.
+router.get("/capabilities", authMiddleware, (req, res) => {
+  res.json({ data: buildCapabilitiesForRole(req.user.role) });
 });
 
 // LOGOUT — revokes the refresh-token family. Idempotent; never fails the client.
