@@ -32,6 +32,8 @@ export const ApplicationRow = memo(function ApplicationRow({ item }: { item: App
         </ThemedView>
         <ThemedText type="small" themeColor="textSecondary">
           Applied {formatDate(item.appliedDate)}
+          {item.notesCount ? ` · ${item.notesCount} notes` : ''}
+          {item.remindersCount ? ` · ${item.remindersCount} reminders` : ''}
         </ThemedText>
       </ThemedView>
     </Pressable>

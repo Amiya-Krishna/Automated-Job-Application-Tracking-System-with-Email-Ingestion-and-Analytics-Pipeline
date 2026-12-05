@@ -26,11 +26,24 @@ interface MenuItem {
 const WORKSPACE: MenuItem[] = [
   { label: 'Dashboard', icon: '⌂', href: '/', tone: '#4F46E5' },
   { label: 'Jobs', icon: '◈', href: '/jobs', tone: '#2563EB' },
-  { label: 'Job Tracker', icon: '▣', href: '/applications', tone: '#0891B2' },
-  { label: 'Analytics', icon: '◒', href: '/analytics', tone: '#059669' },
   { label: 'Saved Jobs', icon: '★', href: '/saved-jobs', tone: '#CA8A04' },
+  { label: 'Job Tracker', icon: '▣', href: '/applications', tone: '#0891B2' },
+  { label: 'Reminders', icon: '◔', href: '/reminders', tone: '#D97706' },
+  { label: 'Analytics', icon: '◒', href: '/analytics', tone: '#059669' },
   { label: 'Notifications', icon: '◌', href: '/notifications', tone: '#DB2777' },
+  { label: 'Companies', icon: '▥', href: '/companies', tone: '#0284C7' },
   { label: 'Profile', icon: '◉', href: '/profile', tone: '#EA580C' },
+];
+
+const ADMIN_WORKSPACE: MenuItem[] = [
+  { label: 'Admin Overview', icon: '⌂', href: '/', tone: '#4F46E5' },
+  { label: 'System & Global Jobs', icon: '◈', href: '/admin-jobs', tone: '#2563EB' },
+  { label: 'Add Global Job', icon: '+', href: '/admin/add-job', tone: '#0891B2' },
+  { label: 'User Management', icon: '◎', href: '/admin-users', tone: '#7C3AED' },
+  { label: 'Companies Directory', icon: '▥', href: '/companies', tone: '#0284C7' },
+  { label: 'Email Import', icon: '◇', href: '/account/gmail', tone: '#059669' },
+  { label: 'Notifications', icon: '◌', href: '/notifications', tone: '#DB2777' },
+  { label: 'Admin Profile', icon: '◉', href: '/profile', tone: '#EA580C' },
 ];
 
 const RESUME: MenuItem[] = [
@@ -48,8 +61,8 @@ export function DrawerContent({ navigation }: DrawerContentComponentProps) {
   const theme = useTheme();
   const { user, logout, isAdmin } = useAuth();
   const profile = useProfile();
-  const displayName = profile.data?.full_name || user?.name || 'Your account';
-  const displayEmail = profile.data?.email || user?.email || null;
+  const displayName = isAdmin ? user?.name || 'Administrator' : profile.data?.full_name || user?.name || 'Your account';
+  const displayEmail = user?.email || (!isAdmin ? profile.data?.email : null) || null;
 
   const go = (href: Href) => {
     // Analytics is a drawer screen: navigate through the router (keeps expo-router state in sync,
@@ -122,9 +135,11 @@ export function DrawerContent({ navigation }: DrawerContentComponentProps) {
             </View>
           </Pressable>
 
-          <Section label="Workspace">{(isAdmin ? WORKSPACE : [...WORKSPACE, SOURCES_ITEM]).map(renderItem)}</Section>
-          <Section label="Resume studio">{RESUME.map(renderItem)}</Section>
-          {isAdmin ? <Section label="Admin">{ADMIN.map(renderItem)}</Section> : null}
+          <Section label={isAdmin ? 'Admin Console' : 'Workspace'}>
+            {(isAdmin ? ADMIN_WORKSPACE : [...WORKSPACE, SOURCES_ITEM]).map(renderItem)}
+          </Section>
+          {!isAdmin ? <Section label="Resume studio">{RESUME.map(renderItem)}</Section> : null}
+          {isAdmin ? <Section label="Discovery & Sources">{ADMIN.map(renderItem)}</Section> : null}
 
           <View style={[styles.divider, { backgroundColor: theme.border }]} />
 

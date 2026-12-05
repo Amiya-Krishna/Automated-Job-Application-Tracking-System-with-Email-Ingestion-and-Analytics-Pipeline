@@ -1,6 +1,7 @@
 import { NativeTabs } from 'expo-router/unstable-native-tabs';
 
 import { Colors } from '@/constants/theme';
+import { useAuth } from '@/hooks/use-auth';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 // The five primary tabs: Home, Jobs, Tracker, Alerts, Profile - the daily loop of a job
@@ -12,6 +13,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 // react-native's — that's what makes a manual theme override from
 // Settings apply to the tab bar too (see context/ThemeContext.tsx).
 export default function TabsLayout() {
+  const { isAdmin } = useAuth();
   const scheme = useColorScheme();
   const colors = Colors[scheme];
 
@@ -21,18 +23,28 @@ export default function TabsLayout() {
       indicatorColor={colors.accentSoft}
       labelStyle={{ selected: { color: colors.tint }, default: { color: colors.textSecondary } }}>
       <NativeTabs.Trigger name="index">
-        <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Label>{isAdmin ? 'Overview' : 'Home'}</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf={{ default: 'house', selected: 'house.fill' }} md="home" />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="jobs">
+      <NativeTabs.Trigger name="jobs" hidden={isAdmin}>
         <NativeTabs.Trigger.Label>Jobs</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf={{ default: 'briefcase', selected: 'briefcase.fill' }} md="work" />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="applications">
+      <NativeTabs.Trigger name="applications" hidden={isAdmin}>
         <NativeTabs.Trigger.Label>Tracker</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf={{ default: 'checklist', selected: 'checklist' }} md="checklist" />
+      </NativeTabs.Trigger>
+
+      <NativeTabs.Trigger name="admin-jobs" hidden={!isAdmin}>
+        <NativeTabs.Trigger.Label>Catalog</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: 'briefcase', selected: 'briefcase.fill' }} md="work" />
+      </NativeTabs.Trigger>
+
+      <NativeTabs.Trigger name="admin-users" hidden={!isAdmin}>
+        <NativeTabs.Trigger.Label>Users</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf={{ default: 'person.2', selected: 'person.2.fill' }} md="group" />
       </NativeTabs.Trigger>
 
       <NativeTabs.Trigger name="notifications">
@@ -41,7 +53,7 @@ export default function TabsLayout() {
       </NativeTabs.Trigger>
 
       <NativeTabs.Trigger name="profile">
-        <NativeTabs.Trigger.Label>Profile</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Label>{isAdmin ? 'Admin' : 'Profile'}</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf={{ default: 'person.crop.circle', selected: 'person.crop.circle.fill' }}
           md="person"

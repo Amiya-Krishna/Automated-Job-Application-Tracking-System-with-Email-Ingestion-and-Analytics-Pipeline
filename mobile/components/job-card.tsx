@@ -14,16 +14,33 @@ interface JobCardProps {
   item: EngineJob;
   /** Display name for item.source_id, if resolved via useSourceNameById(). */
   sourceName?: string;
-  /** This job's tracked application status (e.g. "Applied"), if the user has already applied — see app/(drawer)/(tabs)/jobs.tsx's appliedStatusByJobId. */
+  /** This job's tracked application status (e.g. "Applied"), if the user has already applied. */
   appliedStatus?: string;
-  /** Bookmark state, from hooks/use-saved-jobs.ts. Omit both to hide the bookmark control entirely (e.g. inside the Saved Jobs screen itself, where every row is already saved). */
+  /** Bookmark state, from hooks/use-saved-jobs.ts. */
   isSaved?: boolean;
   onToggleSaved?: () => void;
+  onQuickTrack?: () => void;
 }
 
-export const JobCard = memo(function JobCard({ item, sourceName, appliedStatus, isSaved, onToggleSaved }: JobCardProps) {
+export const JobCard = memo(function JobCard({
+  item,
+  sourceName,
+  appliedStatus,
+  isSaved,
+  onToggleSaved,
+  onQuickTrack,
+}: JobCardProps) {
   const theme = useTheme();
-  const score = item.match_scores[0]?.score ?? null;
+  const score = item.match_scores?.[0]?.score ?? null;
+  const resolvedStatus = appliedStatus ?? item.trackedJob?.status ?? undefined;
+  const isGlobal = item.visibility === 'GLOBAL';
+  const metaParts = [
+    item.remote_type ?? item.remoteType,
+    item.experience_level ?? item.experienceLevel,
+    item.job_type ?? item.jobType,
+    sourceName,
+  ].filter(Boolean);
+  const salary = item.salary_text ?? item.salaryText;
 
   return (
     <Pressable
@@ -68,15 +85,36 @@ export const JobCard = memo(function JobCard({ item, sourceName, appliedStatus, 
           </ThemedView>
         </View>
 
-        {item.remote_type || sourceName ? (
+        {metaParts.length > 0 || item.visibility ? (
           <ThemedText type="small" themeColor="textSecondary">
-            {[item.remote_type, sourceName].filter(Boolean).join(' · ')}
+            {[item.visibility ? (isGlobal ? 'Global Job' : 'Personal Job') : null, ...metaParts].filter(Boolean).join(' · ')}
           </ThemedText>
         ) : null}
 
-        {appliedStatus ? (
+        {salary ? (
+          <ThemedText type="caption" themeColor="tint">
+            {salary}
+          </ThemedText>
+        ) : null}
+
+        {resolvedStatus || onQuickTrack ? (
           <View style={styles.appliedRow}>
-            <StatusBadge status={appliedStatus} />
+            {resolvedStatus ? <StatusBadge status={resolvedStatus} /> : <View />}
+            {!resolvedStatus && onQuickTrack ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Track job"
+                hitSlop={8}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  onQuickTrack();
+                }}
+                style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.backgroundSelected }}>
+                <ThemedText type="caption" themeColor="tint">
+                  + Track
+                </ThemedText>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
       </ThemedView>

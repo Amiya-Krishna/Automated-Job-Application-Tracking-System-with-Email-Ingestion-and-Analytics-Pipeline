@@ -106,6 +106,62 @@ export function ApplicationFormFields({ control, errors, showDescription = false
 
       <Controller
         control={control}
+        name="remoteType"
+        render={({ field: { onChange, onBlur, value } }) => (
+          <FormTextInput
+            label="Remote type (optional)"
+            placeholder="remote, hybrid, or onsite"
+            value={value}
+            onChangeText={onChange}
+            onBlur={onBlur}
+          />
+        )}
+      />
+
+      <Controller
+        control={control}
+        name="experienceLevel"
+        render={({ field: { onChange, onBlur, value } }) => (
+          <FormTextInput
+            label="Experience level (optional)"
+            placeholder="Intern, Junior, Mid, Senior, or Lead"
+            value={value}
+            onChangeText={onChange}
+            onBlur={onBlur}
+          />
+        )}
+      />
+
+      <Controller
+        control={control}
+        name="jobType"
+        render={({ field: { onChange, onBlur, value } }) => (
+          <FormTextInput
+            label="Job type (optional)"
+            placeholder="Full-time, Internship, or Contract"
+            value={value}
+            onChangeText={onChange}
+            onBlur={onBlur}
+          />
+        )}
+      />
+
+      <Controller
+        control={control}
+        name="salaryText"
+        render={({ field: { onChange, onBlur, value } }) => (
+          <FormTextInput
+            label="Salary / stipend (optional)"
+            placeholder="e.g. $120k - $150k"
+            value={value}
+            onChangeText={onChange}
+            onBlur={onBlur}
+          />
+        )}
+      />
+
+      <Controller
+        control={control}
         name="applicationDate"
         render={({ field: { onChange, onBlur, value } }) => (
           <FormTextInput

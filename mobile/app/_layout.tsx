@@ -95,7 +95,7 @@ export default wrapRootComponent(RootLayout);
  *     screen chose to redirect them away from it.
  */
 function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
-  const { status } = useAuth();
+  const { status, isAdmin } = useAuth();
   const scheme = useColorScheme();
   const colors = Colors[scheme];
 
@@ -126,19 +126,27 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
             is stored on the device. */}
         <Stack.Screen name="reset-password" />
         <Stack.Protected guard={status === 'authenticated'}>
-          {/* The drawer-wrapped tab area (Home/Jobs/Analytics/Notifications/
-              Profile) plus the drawer's own static screens — see
-              app/(drawer)/_layout.tsx. Was a bare "(tabs)" screen before
-              the drawer redesign; every route path is unchanged since
-              group folders don't appear in the URL. */}
           <Stack.Screen name="(drawer)" />
-          <Stack.Screen name="application" />
           <Stack.Screen name="job" />
-          <Stack.Screen name="tailor" />
-          <Stack.Screen name="resumes" />
           <Stack.Screen name="account" />
           <Stack.Screen name="companies" />
           <Stack.Screen name="legal" />
+        </Stack.Protected>
+        <Stack.Protected guard={status === 'authenticated' && !isAdmin}>
+          <Stack.Screen name="application" />
+          <Stack.Screen name="tailor" />
+          <Stack.Screen name="resumes" />
+          <Stack.Screen
+            name="reminders"
+            options={{
+              headerShown: true,
+              title: 'Follow-up Reminders',
+              headerStyle: { backgroundColor: colors.background },
+              headerTintColor: colors.tint,
+              headerTitleStyle: { color: colors.text },
+              headerShadowVisible: false,
+            }}
+          />
           <Stack.Screen
             name="engine-applications"
             options={{
@@ -150,6 +158,9 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
               headerShadowVisible: false,
             }}
           />
+        </Stack.Protected>
+        <Stack.Protected guard={status === 'authenticated' && isAdmin}>
+          <Stack.Screen name="admin" />
         </Stack.Protected>
         {/* Sources: every signed-in account. The API decides what each role sees (users: Manual /
             Gmail / Extension, own data only; admins: the fetched sources). Discovery tools inside the

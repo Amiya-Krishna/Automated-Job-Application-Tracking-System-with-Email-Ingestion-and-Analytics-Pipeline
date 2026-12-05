@@ -11,10 +11,16 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 // the Analytics tab's outcome breakdown) reuse these instead of picking
 // new, inconsistent colors — this is the only place they're defined.
 export const STATUS_COLORS: Record<string, { light: [string, string]; dark: [string, string] }> = {
+  Interested: { light: ['#e0f2fe', '#0369a1'], dark: ['#0c4a6e', '#7dd3fc'] },
+  Wishlist: { light: ['#e0f2fe', '#0369a1'], dark: ['#0c4a6e', '#7dd3fc'] },
   Applied: { light: ['#fef3c7', '#92400e'], dark: ['#451a03', '#fcd34d'] },
+  'Interview Scheduled': { light: ['#dbeafe', '#1e40af'], dark: ['#172554', '#93c5fd'] },
   Interview: { light: ['#dbeafe', '#1e40af'], dark: ['#172554', '#93c5fd'] },
+  Assessment: { light: ['#f3e8ff', '#7e22ce'], dark: ['#3b0764', '#d8b4fe'] },
+  'Offer Received': { light: ['#d1fae5', '#065f46'], dark: ['#022c22', '#6ee7b7'] },
   Offer: { light: ['#d1fae5', '#065f46'], dark: ['#022c22', '#6ee7b7'] },
   Rejected: { light: ['#ffe4e6', '#9f1239'], dark: ['#4c0519', '#fda4af'] },
+  Withdrawn: { light: ['#f1f5f9', '#475569'], dark: ['#1e293b', '#cbd5e1'] },
 };
 
 export function StatusBadge({ status }: { status: string }) {

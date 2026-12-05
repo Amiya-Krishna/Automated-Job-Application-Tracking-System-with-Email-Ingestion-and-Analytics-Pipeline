@@ -19,6 +19,7 @@
 import { Drawer } from 'expo-router/drawer';
 
 import { DrawerContent } from '@/components/drawer-content';
+import { useAuth } from '@/hooks/use-auth';
 import { useTheme } from '@/hooks/use-theme';
 
 // GestureHandlerRootView is provided once, at the true app root
@@ -26,6 +27,7 @@ import { useTheme } from '@/hooks/use-theme';
 // other gesture-handler-based component anywhere in the tree, not just
 // here.
 export default function DrawerLayout() {
+  const { isAdmin } = useAuth();
   const theme = useTheme();
 
   return (
@@ -37,10 +39,12 @@ export default function DrawerLayout() {
         drawerStyle: { backgroundColor: theme.background, width: 300 },
         overlayColor: 'rgba(0,0,0,0.4)',
       }}>
-      <Drawer.Screen name="(tabs)" options={{ title: 'Dashboard' }} />
-      <Drawer.Screen name="analytics" options={{ title: 'Analytics' }} />
-      <Drawer.Screen name="resume-insights" options={{ title: 'Resume Insights' }} />
-      <Drawer.Screen name="saved-jobs" options={{ title: 'Saved Jobs' }} />
+      <Drawer.Screen name="(tabs)" options={{ title: isAdmin ? 'Admin Console' : 'Dashboard' }} />
+      <Drawer.Protected guard={!isAdmin}>
+        <Drawer.Screen name="analytics" options={{ title: 'Analytics' }} />
+        <Drawer.Screen name="resume-insights" options={{ title: 'Resume Insights' }} />
+        <Drawer.Screen name="saved-jobs" options={{ title: 'Saved Jobs' }} />
+      </Drawer.Protected>
       <Drawer.Screen name="help" options={{ title: 'Help' }} />
       <Drawer.Screen name="about" options={{ title: 'About' }} />
     </Drawer>
