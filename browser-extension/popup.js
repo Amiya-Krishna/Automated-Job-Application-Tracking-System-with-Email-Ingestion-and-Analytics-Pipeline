@@ -93,9 +93,19 @@ const confirmMessage = $("confirmMessage");
 const confirmCancel = $("confirmCancel");
 const confirmDelete = $("confirmDelete");
 
-const STATUS_OPTIONS = ["Applied", "Interview", "Offer", "Rejected", "Wishlist"];
+const STATUS_OPTIONS = [
+  "Interested",
+  "Applied",
+  "Interview Scheduled",
+  "Assessment",
+  "Offer Received",
+  "Rejected",
+  "Withdrawn",
+];
 
 // ---------- state ----------
+let currentUser = null;
+let capabilities = null;
 let allJobs = [];
 let activeStatus = "all";
 let searchTerm = "";
@@ -303,7 +313,10 @@ registerForm.addEventListener("submit", async (e) => {
 function applyFilters() {
   return allJobs.filter((job) => {
     const jobStatus = (job.status || "Applied").trim().toLowerCase();
-    const matchesStatus = activeStatus === "all" || jobStatus === activeStatus.trim().toLowerCase();
+    const target = activeStatus.trim().toLowerCase();
+    const interviewMatch = target === "interview scheduled" && (jobStatus === "interview" || jobStatus === "interview scheduled");
+    const offerMatch = target === "offer received" && (jobStatus === "offer" || jobStatus === "offer received");
+    const matchesStatus = activeStatus === "all" || jobStatus === target || interviewMatch || offerMatch;
     const haystack = `${job.company || ""} ${job.role || ""}`.toLowerCase();
     const matchesSearch = !searchTerm || haystack.includes(searchTerm);
     return matchesStatus && matchesSearch;
@@ -725,9 +738,24 @@ async function render() {
   const session = await sendMessage({ type: "GET_SESSION" });
 
   if (session.ok && session.loggedIn) {
-    userChip.textContent = session.user?.name || session.user?.email || "";
-    userChip.title = session.user?.email || "";
+    currentUser = session.user || null;
+    const capRes = await sendMessage({ type: "GET_CAPABILITIES" });
+    capabilities = capRes?.ok ? capRes.capabilities : null;
+    const isAdmin = (capabilities?.role || currentUser?.role) === "admin";
+    userChip.textContent = `${currentUser?.name || currentUser?.email || ""}${isAdmin ? " (Admin)" : ""}`;
+    userChip.title = currentUser?.email || "";
     showView("in");
+    if (isAdmin) {
+      netBannerText.textContent = "Admin mode: Saving jobs publishes to the Global catalog. Candidate tracker, analytics & resumes are disabled.";
+      netBanner.classList.remove("hidden");
+      allJobs = [];
+      jobsList.replaceChildren();
+      jobsEmptyText.textContent = "Personal application tracker is disabled on Administrator accounts.";
+      jobsEmpty.classList.remove("hidden");
+      await loadPage();
+      return;
+    }
+    netBanner.classList.add("hidden");
     await Promise.all([loadJobs(), loadPage()]);
     return;
   }

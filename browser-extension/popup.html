@@ -224,17 +224,26 @@
             <button class="chip active" data-status="all" type="button" aria-pressed="true">
               All
             </button>
+            <button class="chip" data-status="Interested" type="button" aria-pressed="false">
+              Interested
+            </button>
             <button class="chip" data-status="Applied" type="button" aria-pressed="false">
               Applied
             </button>
-            <button class="chip" data-status="Interview" type="button" aria-pressed="false">
+            <button class="chip" data-status="Interview Scheduled" type="button" aria-pressed="false">
               Interview
             </button>
-            <button class="chip" data-status="Offer" type="button" aria-pressed="false">
+            <button class="chip" data-status="Assessment" type="button" aria-pressed="false">
+              Assessment
+            </button>
+            <button class="chip" data-status="Offer Received" type="button" aria-pressed="false">
               Offer
             </button>
             <button class="chip" data-status="Rejected" type="button" aria-pressed="false">
               Rejected
+            </button>
+            <button class="chip" data-status="Withdrawn" type="button" aria-pressed="false">
+              Withdrawn
             </button>
           </div>
 
@@ -286,11 +295,13 @@
 
             <label for="addStatus">Status</label>
             <select id="addStatus">
-              <option>Applied</option>
-              <option>Interview</option>
-              <option>Offer</option>
+              <option>Interested</option>
+              <option selected>Applied</option>
+              <option>Interview Scheduled</option>
+              <option>Assessment</option>
+              <option>Offer Received</option>
               <option>Rejected</option>
-              <option>Wishlist</option>
+              <option>Withdrawn</option>
             </select>
 
             <label for="addInterviewDate">Interview date (optional)</label>

@@ -9,7 +9,11 @@ async function getApiBaseUrl() {
 
 // Gmail routes require the same auth token the popup uses for /api/jobs.
 async function apiAuth(path, options = {}) {
-  const result = await chrome.runtime.sendMessage({ type: "API_REQUEST", path, options });
+  const headers = { ...(options.headers || {}) };
+  if (typeof options.body === "string" && !headers["Content-Type"] && !headers["content-type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+  const result = await chrome.runtime.sendMessage({ type: "API_REQUEST", path, options: { ...options, headers } });
   if (!result?.ok) {
     throw Object.assign(new Error(result?.error || "Couldn't reach TrackTrail."), { code: result?.code || null, retryAfterSeconds: result?.retryAfterSeconds || null });
   }
@@ -116,10 +120,14 @@ const dashTabs = document.getElementById("dashTabs");
 const dashPanels = document.querySelectorAll(".dashPanel");
 const pageTitle = document.getElementById("pageTitle");
 const pageDesc = document.getElementById("pageDesc");
+const roleBanner = document.getElementById("roleBanner");
+
+let currentCapabilities = null;
+const isAdminAccount = () => currentCapabilities?.role === "admin";
 
 dashTabs.addEventListener("click", (e) => {
   const btn = e.target.closest(".nav-item");
-  if (!btn) return;
+  if (!btn || btn.classList.contains("hidden")) return;
   for (const t of dashTabs.querySelectorAll(".nav-item")) { t.classList.remove("active"); t.removeAttribute("aria-current"); }
   btn.classList.add("active");
   btn.setAttribute("aria-current", "page");
@@ -130,19 +138,22 @@ dashTabs.addEventListener("click", (e) => {
   pageTitle.textContent = btn.dataset.title || "";
   pageDesc.textContent = btn.dataset.desc || "";
 
-  if (targetId === "applicationsTab") loadApplications();
-  if (targetId === "analyticsTab") loadAnalytics();
+  if (targetId === "matchedTab" && !isAdminAccount()) loadMatchedJobs();
+  if (targetId === "savedTab" && !isAdminAccount()) loadSavedJobs();
+  if (targetId === "applicationsTab" && !isAdminAccount()) loadApplications();
+  if (targetId === "remindersTab" && !isAdminAccount()) loadReminders();
+  if (targetId === "analyticsTab" && !isAdminAccount()) loadAnalytics();
   if (targetId === "companiesTab") loadCompanies();
   if (targetId === "sourcesTab") loadSources();
-  if (targetId === "profileTab") loadProfile();
-  if (targetId === "resumesTab") resumeManager.load();
+  if (targetId === "profileTab" && !isAdminAccount()) loadProfile();
+  if (targetId === "resumesTab" && !isAdminAccount()) resumeManager.load();
   if (targetId === "emailTab") loadGmailStatus();
 });
 
 // Deep links from the popup, e.g. dashboard.html#applicationsTab
 function openTabFromHash() {
   const id = decodeURIComponent(location.hash.slice(1));
-  const btn = id && dashTabs.querySelector(`.nav-item[data-tab="${CSS.escape(id)}"]`);
+  const btn = id && dashTabs.querySelector(`.nav-item[data-tab="${CSS.escape(id)}"]:not(.hidden)`);
   if (btn) btn.click();
 }
 window.addEventListener("hashchange", openTabFromHash);
@@ -153,7 +164,11 @@ window.addEventListener("hashchange", openTabFromHash);
 const matchedList = document.getElementById("matchedList");
 const matchedEmpty = document.getElementById("matchedEmpty");
 const matchedError = document.getElementById("matchedError");
-const matchedStatus = document.getElementById("matchedStatus");
+const matchedSearch = document.getElementById("matchedSearch");
+const matchedVisibility = document.getElementById("matchedVisibility");
+const matchedSource = document.getElementById("matchedSource");
+const matchedRemote = document.getElementById("matchedRemote");
+const matchedSort = document.getElementById("matchedSort");
 const matchedMinScore = document.getElementById("matchedMinScore");
 const matchedRefresh = document.getElementById("matchedRefresh");
 const matchedPrev = document.getElementById("matchedPrev");
@@ -175,13 +190,18 @@ function statusBadgeClass(status) {
 }
 
 async function loadMatchedJobs() {
+  if (isAdminAccount()) return;
   matchedError.textContent = "";
   matchedList.innerHTML = "";
   matchedEmpty.classList.add("hidden");
   skeleton(matchedList, 4);
 
   const params = new URLSearchParams();
-  if (matchedStatus.value) params.set("status", matchedStatus.value);
+  if (matchedSearch.value.trim()) params.set("q", matchedSearch.value.trim());
+  if (matchedVisibility.value) params.set("visibility", matchedVisibility.value);
+  if (matchedSource.value) params.set("source", matchedSource.value);
+  if (matchedRemote.value) params.set("remoteType", matchedRemote.value);
+  if (matchedSort.value) params.set("sort", matchedSort.value);
   if (matchedMinScore.value) params.set("minScore", matchedMinScore.value);
   params.set("page", matchedPage);
   params.set("pageSize", matchedPageSize);
@@ -208,22 +228,39 @@ async function loadMatchedJobs() {
 
       const sub = document.createElement("div");
       sub.className = "dcard-sub";
-      sub.textContent = [job.companies?.name, job.location, job.remote_type].filter(Boolean).join(" · ");
+      sub.textContent = [
+        job.companies?.name,
+        job.location,
+        job.remote_type,
+        job.salary_text,
+      ].filter(Boolean).join(" · ");
 
       const meta = document.createElement("div");
       meta.className = "dcard-meta";
 
+      const visBadge = document.createElement("span");
+      visBadge.className = `badge ${job.visibility === "GLOBAL" ? "badge-interview" : "badge-applied"}`;
+      visBadge.textContent = job.visibility === "GLOBAL" ? "Global Job" : "Personal Job";
+      meta.appendChild(visBadge);
+
       if (bestScore != null) {
         const scoreBadge = document.createElement("span");
         scoreBadge.className = `badge ${scoreBadgeClass(Number(bestScore))}`;
-        scoreBadge.textContent = `Match ${Number(bestScore).toFixed(0)}`;
+        scoreBadge.textContent = `Match ${Number(bestScore).toFixed(0)}%`;
         meta.appendChild(scoreBadge);
       }
 
-      const statusBadge = document.createElement("span");
-      statusBadge.className = `badge ${statusBadgeClass(job.status)}`;
-      statusBadge.textContent = job.status || "new";
-      meta.appendChild(statusBadge);
+      if (job.trackedJob?.status) {
+        const trackedBadge = document.createElement("span");
+        trackedBadge.className = "badge badge-offer";
+        trackedBadge.textContent = `Tracked: ${job.trackedJob.status}`;
+        meta.appendChild(trackedBadge);
+      } else {
+        const statusBadge = document.createElement("span");
+        statusBadge.className = `badge ${statusBadgeClass(job.status)}`;
+        statusBadge.textContent = job.job_sources?.name || job.status || "new";
+        meta.appendChild(statusBadge);
+      }
 
       card.appendChild(title);
       card.appendChild(sub);
@@ -241,6 +278,55 @@ async function loadMatchedJobs() {
 
       const matchedLink = postingLink(job.source_url);
       if (matchedLink) actions.appendChild(matchedLink);
+
+      let bookmarked = Boolean(job.isBookmarked);
+      const saveBtn = document.createElement("button");
+      saveBtn.className = "ghost-btn";
+      saveBtn.type = "button";
+      saveBtn.textContent = bookmarked ? "★ Saved" : "☆ Save";
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          if (bookmarked) {
+            await apiAuth(`/bookmarks/${job.id}`, { method: "DELETE" });
+            bookmarked = false;
+            saveBtn.textContent = "☆ Save";
+          } else {
+            await apiAuth(`/bookmarks/${job.id}`, { method: "POST" });
+            bookmarked = true;
+            saveBtn.textContent = "★ Saved";
+          }
+        } catch (err) {
+          setError(matchedError, err);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      actions.appendChild(saveBtn);
+
+      if (!job.trackedJob) {
+        const trackBtn = document.createElement("button");
+        trackBtn.className = "ghost-btn";
+        trackBtn.type = "button";
+        trackBtn.textContent = "+ Track";
+        trackBtn.addEventListener("click", async () => {
+          trackBtn.disabled = true;
+          trackBtn.textContent = "Tracking...";
+          try {
+            await apiAuth(`/jobs/track/${job.id}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "Interested" }),
+            });
+            trackBtn.textContent = "Tracked ✓";
+          } catch (err) {
+            trackBtn.disabled = false;
+            trackBtn.textContent = "+ Track";
+            setError(matchedError, err);
+          }
+        });
+        actions.appendChild(trackBtn);
+      }
 
       const applyBtn = document.createElement("button");
       applyBtn.className = "primary";
@@ -268,18 +354,15 @@ async function loadMatchedJobs() {
   }
 }
 
-matchedRefresh.addEventListener("click", () => {
-  matchedPage = 1;
-  loadMatchedJobs();
+matchedRefresh.addEventListener("click", () => { matchedPage = 1; loadMatchedJobs(); });
+let matchedSearchTimer = null;
+matchedSearch.addEventListener("input", () => {
+  clearTimeout(matchedSearchTimer);
+  matchedSearchTimer = setTimeout(() => { matchedPage = 1; loadMatchedJobs(); }, 280);
 });
-matchedStatus.addEventListener("change", () => {
-  matchedPage = 1;
-  loadMatchedJobs();
-});
-matchedMinScore.addEventListener("change", () => {
-  matchedPage = 1;
-  loadMatchedJobs();
-});
+for (const el of [matchedVisibility, matchedSource, matchedRemote, matchedSort, matchedMinScore]) {
+  el.addEventListener("change", () => { matchedPage = 1; loadMatchedJobs(); });
+}
 matchedPrev.addEventListener("click", () => {
   if (matchedPage > 1) {
     matchedPage -= 1;
@@ -290,6 +373,100 @@ matchedNext.addEventListener("click", () => {
   matchedPage += 1;
   loadMatchedJobs();
 });
+
+// ============================================================
+// SAVED JOBS (BOOKMARKS)
+// ============================================================
+const savedList = document.getElementById("savedList");
+const savedEmpty = document.getElementById("savedEmpty");
+const savedError = document.getElementById("savedError");
+const savedRefresh = document.getElementById("savedRefresh");
+
+async function loadSavedJobs() {
+  if (isAdminAccount()) return;
+  savedError.textContent = "";
+  savedList.innerHTML = "";
+  savedEmpty.classList.add("hidden");
+  skeleton(savedList, 3);
+  try {
+    const result = await apiAuth("/bookmarks");
+    clearSkeletons();
+    const rows = result.data || [];
+    if (rows.length === 0) {
+      savedEmpty.classList.remove("hidden");
+      return;
+    }
+    for (const item of rows) {
+      const card = document.createElement("div");
+      card.className = "dcard";
+      card.appendChild(cell("div", "dcard-title", item.title || "Untitled role"));
+      card.appendChild(cell("div", "dcard-sub", [item.company || item.company_name || item.companies?.name, item.location, item.remote_type].filter(Boolean).join(" · ")));
+
+      const meta = document.createElement("div");
+      meta.className = "dcard-meta";
+      const vis = document.createElement("span");
+      vis.className = `badge ${item.visibility === "GLOBAL" ? "badge-interview" : "badge-applied"}`;
+      vis.textContent = item.visibility === "GLOBAL" ? "Global Job" : "Personal Job";
+      meta.appendChild(vis);
+      if (item.trackedJob?.status) {
+        const st = document.createElement("span");
+        st.className = "badge badge-offer";
+        st.textContent = `Tracked: ${item.trackedJob.status}`;
+        meta.appendChild(st);
+      }
+      card.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "dcard-actions";
+      const link = postingLink(item.source_url || item.sourceUrl);
+      if (link) actions.appendChild(link);
+
+      if (!item.trackedJob) {
+        const trackBtn = document.createElement("button");
+        trackBtn.type = "button";
+        trackBtn.className = "ghost-btn";
+        trackBtn.textContent = "+ Track";
+        trackBtn.addEventListener("click", async () => {
+          trackBtn.disabled = true;
+          try {
+            await apiAuth(`/jobs/track/${item.jobId || item.id}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "Interested" }),
+            });
+            trackBtn.textContent = "Tracked ✓";
+          } catch (err) {
+            trackBtn.disabled = false;
+            setError(savedError, err);
+          }
+        });
+        actions.appendChild(trackBtn);
+      }
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "ghost-btn";
+      removeBtn.textContent = "Remove";
+      removeBtn.addEventListener("click", async () => {
+        removeBtn.disabled = true;
+        try {
+          await apiAuth(`/bookmarks/${item.jobId || item.id}`, { method: "DELETE" });
+          loadSavedJobs();
+        } catch (err) {
+          removeBtn.disabled = false;
+          setError(savedError, err);
+        }
+      });
+      actions.appendChild(removeBtn);
+
+      card.appendChild(actions);
+      savedList.appendChild(card);
+    }
+  } catch (err) {
+    setError(savedError, err, loadSavedJobs);
+  }
+}
+savedRefresh.addEventListener("click", loadSavedJobs);
 
 // ============================================================
 // APPLICATIONS
@@ -303,28 +480,43 @@ const appsRefresh = document.getElementById("appsRefresh");
 let activeAppStatus = "";
 
 function appStatusClass(status) {
-  const known = ["applied", "interview", "offer", "rejected", "wishlist"];
   const key = (status || "applied").toLowerCase();
-  return known.includes(key) ? `badge-${key}` : "badge-applied";
+  if (key.includes("offer")) return "badge-offer";
+  if (key.includes("interview") || key === "assessment") return "badge-interview";
+  if (key === "rejected" || key === "withdrawn") return "badge-rejected";
+  if (key === "interested" || key === "wishlist") return "badge-wishlist";
+  return "badge-applied";
 }
 
-const STATUS_OPTIONS = ["Applied", "Interview", "Offer", "Rejected", "Wishlist"];
+const STATUS_OPTIONS = [
+  "Interested",
+  "Applied",
+  "Interview Scheduled",
+  "Assessment",
+  "Offer Received",
+  "Rejected",
+  "Withdrawn",
+];
 
 async function loadApplications() {
+  if (isAdminAccount()) return;
   appsError.textContent = "";
   appsList.innerHTML = "";
   appsEmpty.classList.add("hidden");
   skeleton(appsList, 4);
 
   try {
-    // Applications tracked from this dashboard (manual adds + jobs saved
-    // from the Email tab's "Save as job") live in /api/jobs, not
-    // /api/applications (that one belongs to the separate matched-jobs
-    // pipeline, so it stays empty for anything added here or via Gmail).
-    const allJobs = await apiAuth("/jobs");
+    const res = await apiAuth("/jobs/applied");
+    const allJobs = Array.isArray(res) ? res : (res?.data || []);
     clearSkeletons();
     const apps = activeAppStatus
-      ? allJobs.filter((j) => (j.status || "Applied") === activeAppStatus)
+      ? allJobs.filter((j) => {
+          const cur = (j.status || "Applied").toLowerCase();
+          const want = activeAppStatus.toLowerCase();
+          if (want === "interview scheduled") return cur === "interview scheduled" || cur === "interview";
+          if (want === "offer received") return cur === "offer received" || cur === "offer";
+          return cur === want;
+        })
       : allJobs;
 
     if (apps.length === 0) {
@@ -338,11 +530,11 @@ async function loadApplications() {
 
       const title = document.createElement("div");
       title.className = "dcard-title";
-      title.textContent = job.role || "Untitled role";
+      title.textContent = job.title || job.role || "Untitled role";
 
       const sub = document.createElement("div");
       sub.className = "dcard-sub";
-      sub.textContent = job.company || "";
+      sub.textContent = [job.company, job.location, job.remoteType, job.salaryText].filter(Boolean).join(" · ");
 
       const meta = document.createElement("div");
       meta.className = "dcard-meta";
@@ -351,14 +543,22 @@ async function loadApplications() {
       statusBadge.textContent = job.status || "Applied";
       meta.appendChild(statusBadge);
 
+      if (job.notesCount || job.remindersCount) {
+        const countsBadge = document.createElement("span");
+        countsBadge.className = "badge badge-new";
+        countsBadge.textContent = `${job.notesCount || 0} notes · ${job.remindersCount || 0} reminders`;
+        meta.appendChild(countsBadge);
+      }
+
       card.appendChild(title);
       card.appendChild(sub);
       card.appendChild(meta);
 
-      if (job.applicationDate) {
+      const appliedDate = job.appliedDate || job.applicationDate;
+      if (appliedDate) {
         const dateEl = document.createElement("div");
         dateEl.className = "dcard-sub";
-        dateEl.textContent = `Applied ${formatDate(job.applicationDate)}`;
+        dateEl.textContent = `Applied ${formatDate(appliedDate)}`;
         card.appendChild(dateEl);
       }
 
@@ -369,26 +569,29 @@ async function loadApplications() {
         card.appendChild(notesEl);
       }
 
+      const trackedId = job.trackedJobId || job.id;
       const actions = document.createElement("div");
       actions.className = "dcard-actions";
 
-      // The direct link to the original posting, saved with the job.
       const savedLink = postingLink(job.sourceUrl);
       if (savedLink) actions.appendChild(savedLink);
 
       const statusSelect = document.createElement("select");
-      for (const opt of STATUS_OPTIONS) {
+      const currentStatus = job.status || "Applied";
+      const opts = STATUS_OPTIONS.includes(currentStatus) ? STATUS_OPTIONS : [currentStatus, ...STATUS_OPTIONS];
+      for (const opt of opts) {
         const optionEl = document.createElement("option");
         optionEl.value = opt;
         optionEl.textContent = opt;
-        if ((job.status || "Applied") === opt) optionEl.selected = true;
+        if (currentStatus === opt) optionEl.selected = true;
         statusSelect.appendChild(optionEl);
       }
       statusSelect.addEventListener("change", async () => {
         statusSelect.disabled = true;
         try {
-          await apiAuth(`/jobs/${job.id}`, {
+          await apiAuth(`/jobs/${trackedId}`, {
             method: "PUT",
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ status: statusSelect.value }),
           });
           loadApplications();
@@ -399,7 +602,35 @@ async function loadApplications() {
       });
       actions.appendChild(statusSelect);
 
+      const historyBtn = document.createElement("button");
+      historyBtn.type = "button";
+      historyBtn.className = "ghost-btn";
+      historyBtn.textContent = "History";
+      const histBox = document.createElement("div");
+      histBox.className = "dcard-sub hidden";
+      historyBtn.addEventListener("click", async () => {
+        if (!histBox.classList.contains("hidden")) {
+          histBox.classList.add("hidden");
+          return;
+        }
+        historyBtn.disabled = true;
+        try {
+          const histRes = await apiAuth(`/jobs/${trackedId}/history`);
+          const items = histRes.data || [];
+          histBox.textContent = items.length
+            ? items.map((h) => `${h.previousStatus ? `${h.previousStatus} → ` : ""}${h.newStatus} (${formatDate(h.createdAt)})`).join(" | ")
+            : "No status history recorded yet.";
+          histBox.classList.remove("hidden");
+        } catch (err) {
+          setError(appsError, err);
+        } finally {
+          historyBtn.disabled = false;
+        }
+      });
+      actions.appendChild(historyBtn);
+
       card.appendChild(actions);
+      card.appendChild(histBox);
       appsList.appendChild(card);
     }
   } catch (err) {
@@ -417,6 +648,123 @@ appStatusChips.addEventListener("click", (e) => {
 });
 
 appsRefresh.addEventListener("click", loadApplications);
+
+// ============================================================
+// REMINDERS
+// ============================================================
+const remindersFilter = document.getElementById("remindersFilter");
+const remindersRefresh = document.getElementById("remindersRefresh");
+const reminderCreateForm = document.getElementById("reminderCreateForm");
+const remTitle = document.getElementById("remTitle");
+const remType = document.getElementById("remType");
+const remDueDate = document.getElementById("remDueDate");
+const remindersList = document.getElementById("remindersList");
+const remindersEmpty = document.getElementById("remindersEmpty");
+const remindersError = document.getElementById("remindersError");
+
+if (remDueDate && !remDueDate.value) {
+  remDueDate.value = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+}
+
+async function loadReminders() {
+  if (isAdminAccount()) return;
+  remindersError.textContent = "";
+  remindersList.innerHTML = "";
+  remindersEmpty.classList.add("hidden");
+  skeleton(remindersList, 3);
+  try {
+    const res = await apiAuth(`/reminders?filter=${encodeURIComponent(remindersFilter.value || "all")}`);
+    clearSkeletons();
+    const items = res.data || [];
+    if (items.length === 0) {
+      remindersEmpty.classList.remove("hidden");
+      return;
+    }
+    for (const rem of items) {
+      const card = document.createElement("div");
+      card.className = "dcard";
+      card.appendChild(cell("div", "dcard-title", rem.title));
+      const overdue = !rem.completed && new Date(rem.dueAt).getTime() < Date.now();
+      card.appendChild(
+        cell(
+          "div",
+          "dcard-sub",
+          `${rem.completed ? "Completed" : overdue ? "Overdue" : "Scheduled"} · Due ${formatDate(rem.dueAt)} · ${(rem.type || "follow_up").replace(/_/g, " ")}`,
+        ),
+      );
+      if (rem.trackedJob) {
+        card.appendChild(cell("div", "dcard-sub", `${rem.trackedJob.role} at ${rem.trackedJob.company}`));
+      }
+      const actions = document.createElement("div");
+      actions.className = "dcard-actions";
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "ghost-btn";
+      toggleBtn.textContent = rem.completed ? "Reopen" : "Complete";
+      toggleBtn.addEventListener("click", async () => {
+        toggleBtn.disabled = true;
+        try {
+          await apiAuth(`/reminders/${rem.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ completed: !rem.completed }),
+          });
+          loadReminders();
+        } catch (err) {
+          toggleBtn.disabled = false;
+          setError(remindersError, err);
+        }
+      });
+      actions.appendChild(toggleBtn);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "ghost-btn";
+      delBtn.textContent = "Delete";
+      delBtn.addEventListener("click", async () => {
+        delBtn.disabled = true;
+        try {
+          await apiAuth(`/reminders/${rem.id}`, { method: "DELETE" });
+          loadReminders();
+        } catch (err) {
+          delBtn.disabled = false;
+          setError(remindersError, err);
+        }
+      });
+      actions.appendChild(delBtn);
+
+      card.appendChild(actions);
+      remindersList.appendChild(card);
+    }
+  } catch (err) {
+    setError(remindersError, err, loadReminders);
+  }
+}
+
+remindersFilter.addEventListener("change", loadReminders);
+remindersRefresh.addEventListener("click", loadReminders);
+reminderCreateForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  remindersError.textContent = "";
+  const title = remTitle.value.trim();
+  const due = remDueDate.value;
+  if (!title || !due) return;
+  try {
+    await apiAuth("/reminders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        type: remType.value || "follow_up",
+        dueAt: new Date(`${due}T10:00:00.000Z`).toISOString(),
+      }),
+    });
+    remTitle.value = "";
+    loadReminders();
+  } catch (err) {
+    setError(remindersError, err);
+  }
+});
 
 // ============================================================
 // ANALYTICS
@@ -790,6 +1138,13 @@ gmailScanBtn.addEventListener("click", async () => {
     const result = await apiAuth("/gmail/scan");
     const messages = result.messages || [];
 
+    if (result.stats && typeof result.stats.relevantCount === "number") {
+      const summary = document.createElement("div");
+      summary.className = "hint";
+      summary.textContent = `Scanned ${result.stats.totalFetched ?? messages.length} recent emails · ${result.stats.relevantCount} job matches found`;
+      emailList.appendChild(summary);
+    }
+
     if (messages.length === 0) {
       emailEmpty.classList.remove("hidden");
       return;
@@ -873,6 +1228,28 @@ gmailScanBtn.addEventListener("click", async () => {
 
 // ---------- init ----------
 (async () => {
+  try {
+    const capRes = await chrome.runtime.sendMessage({ type: "GET_CAPABILITIES" });
+    if (capRes?.ok && capRes.capabilities) {
+      currentCapabilities = capRes.capabilities;
+    }
+  } catch {
+    currentCapabilities = null;
+  }
+
+  if (isAdminAccount()) {
+    roleBanner.textContent = "Administrator account detected — Candidate features (Matched Jobs, Saved Jobs, Applications, Reminders, Analytics, Profile, My Resumes) are disabled. Use the TrackTrail Web portal for user and catalog management; Email imports and popup job saves publish to the Global catalog.";
+    roleBanner.classList.remove("hidden");
+    const candidateTabs = new Set(["matchedTab", "savedTab", "applicationsTab", "remindersTab", "analyticsTab", "profileTab", "resumesTab"]);
+    for (const btn of dashTabs.querySelectorAll(".nav-item")) {
+      if (candidateTabs.has(btn.dataset.tab)) btn.classList.add("hidden");
+    }
+    const sourcesBtn = dashTabs.querySelector('.nav-item[data-tab="sourcesTab"]');
+    if (sourcesBtn) sourcesBtn.click();
+    openTabFromHash();
+    return;
+  }
+
   loadMatchedJobs();
   openTabFromHash();
 })();
