@@ -63,6 +63,8 @@ test('deep links: verified https links + custom scheme are configured; one reset
   assert.ok(fs.existsSync(path.join(root, 'app/+native-intent.ts')));
   const resets = [...sources(path.join(root, 'app'))].filter((f) => /reset-password\.tsx$/.test(f));
   assert.deepEqual(resets.map(rel), ['app/reset-password.tsx'], 'a duplicate route file makes "/reset-password" ambiguous');
+  const analyticsScreens = [...sources(path.join(root, 'app'))].filter((f) => /analytics\.tsx$/.test(f));
+  assert.deepEqual(analyticsScreens.map(rel), ['app/(drawer)/analytics.tsx'], 'a duplicate analytics route file makes "/analytics" ambiguous');
   assert.ok(app.plugins.some((p) => (Array.isArray(p) ? p[0] : p) === 'expo-notifications'));
 });
 

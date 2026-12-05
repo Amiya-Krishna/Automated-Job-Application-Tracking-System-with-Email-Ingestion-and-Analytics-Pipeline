@@ -29,7 +29,7 @@ test('deep-links and notification targets strictly enforce user vs admin boundar
   }
 
   // Shared routes allowed for both roles
-  for (const href of ['/job/15', '/notifications', '/companies', '/sources', '/account/gmail', '/account/settings']) {
+  for (const href of ['/job/15', '/job-history', '/notifications', '/companies', '/sources', '/account/gmail', '/account/settings']) {
     assert.equal(dl.isHrefAllowedForRole(href, 'user'), true, `Shared ${href} allowed for user`);
     assert.equal(dl.isHrefAllowedForRole(href, 'admin'), true, `Shared ${href} allowed for admin`);
   }
@@ -126,9 +126,9 @@ test('mobile services communicate accurately with live backend role, bookmark, n
   const server = http.createServer(async (req, res) => {
     const pathname = (req.url || '/').split('?')[0];
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {};
+    const isAdmin = req.headers.token === 'admin-tok' || req.headers.authorization === 'Bearer admin-tok';
 
     if (req.method === 'GET' && pathname === '/api/auth/capabilities') {
-      const isAdmin = req.headers.token === 'admin-tok' || req.headers.authorization === 'Bearer admin-tok';
       return json(res, 200, {
         data: {
           role: isAdmin ? 'admin' : 'user',
@@ -229,6 +229,27 @@ test('mobile services communicate accurately with live backend role, bookmark, n
     }
     if (req.method === 'POST' && pathname === '/api/admin/jobs') {
       return json(res, 201, { data: { id: 20, ...body, visibility: 'GLOBAL', createdByRole: 'ADMIN' }, duplicate: false });
+    }
+    if (req.method === 'GET' && pathname === '/api/jobs/history') {
+      return json(res, 200, {
+        data: [{ id: 9, title: 'Backend Dev', company: 'Globex', visibility: 'GLOBAL', createdByRole: 'ADMIN', sourceType: 'DISCOVERY', createdAt: '2026-12-01T00:00:00Z', isOwner: false, ownerLabel: 'Admin / System', canDelete: isAdmin, canRestore: false }],
+        grouped: [{ year: 2026, totalCount: 1, months: [{ month: 12, monthName: 'December', totalCount: 1, jobs: [{ id: 9, title: 'Backend Dev', company: 'Globex', visibility: 'GLOBAL', createdByRole: 'ADMIN', sourceType: 'DISCOVERY', createdAt: '2026-12-01T00:00:00Z', isOwner: false, ownerLabel: 'Admin / System', canDelete: isAdmin, canRestore: false }] }] }],
+        facets: { years: [{ year: 2026, count: 1, months: [{ month: 12, monthName: 'December', count: 1 }] }], owners: [] },
+        stats: { totalActiveJobs: 1, totalGlobalJobs: 1, totalPrivateJobs: 0, jobsThisMonth: 1, jobsThisYear: 1 },
+        meta: { page: 1, pageSize: 25, total: 1, totalPages: 1, sort: 'newest', isAdmin, onlyDeleted: false },
+      });
+    }
+    if (req.method === 'DELETE' && /^\/api\/jobs\/history\/\d+$/.test(pathname)) {
+      const targetId = Number(pathname.split('/').pop());
+      if (!isAdmin && targetId === 9) {
+        return json(res, 403, { message: 'Only administrators can delete Admin-created global jobs.', code: 'forbidden_job_delete' });
+      }
+      return json(res, 200, { message: 'Job deleted', data: { id: targetId, title: 'Backend Dev', company: 'Globex', visibility: 'GLOBAL', deletedAt: '2026-12-05T00:00:00Z', softDeleted: true } });
+    }
+    if (req.method === 'POST' && /^\/api\/jobs\/history\/\d+\/restore$/.test(pathname)) {
+      if (!isAdmin) return json(res, 403, { message: 'Admin access required' });
+      const targetId = Number(pathname.split('/')[4]);
+      return json(res, 200, { message: 'Job restored', data: { id: targetId, title: 'Backend Dev', restored: true } });
     }
     return json(res, 404, { message: `Unhandled ${req.method} ${pathname}` });
   });
@@ -361,10 +382,51 @@ test('mobile services communicate accurately with live backend role, bookmark, n
     assert.equal(aJobs.data.length, 1);
     const createdGlobal = await createAdminJob({ title: 'Staff Engineer', company: 'Acme' });
     assert.equal(createdGlobal.data.visibility, 'GLOBAL');
+
+    // Job History RBAC & soft delete checks across roles
+    const { getJobHistory, deleteHistoryJob, restoreHistoryJob } = loadTs(path.join(root, 'services/jobHistory.ts'));
+    currentToken = 'user-tok';
+    await tokenStore.setToken('user-tok');
+    const uHist = await getJobHistory({ sort: 'newest' });
+    assert.equal(uHist.grouped[0].year, 2026);
+    assert.equal(uHist.grouped[0].months[0].jobs[0].canDelete, false);
+    await assert.rejects(() => deleteHistoryJob(9), (err) => err.status === 403);
+
+    currentToken = 'admin-tok';
+    await tokenStore.setToken('admin-tok');
+    const aHist = await getJobHistory({ sort: 'newest' });
+    assert.equal(aHist.grouped[0].months[0].jobs[0].canDelete, true);
+    const delRes = await deleteHistoryJob(9, 'Expired listing');
+    assert.equal(delRes.data.softDeleted, true);
+    const resRes = await restoreHistoryJob(9);
+    assert.equal(resRes.data.restored, true);
   } finally {
     Module._load = origLoad;
     if (prevApiUrl === undefined) delete process.env.EXPO_PUBLIC_API_URL;
     else process.env.EXPO_PUBLIC_API_URL = prevApiUrl;
     server.close();
   }
+});
+
+test('mobile Analytics, Admin badge removal, and Job History navigation invariants', () => {
+  assert.equal(
+    fs.existsSync(path.join(root, 'app/(drawer)/(tabs)/analytics.tsx')),
+    false,
+    'Duplicate tabs analytics route must remain removed so /analytics resolves cleanly to drawer analytics',
+  );
+  const analyticsSrc = read('app/(drawer)/analytics.tsx');
+  assert.match(analyticsSrc, /useWindowDimensions/);
+  assert.match(analyticsSrc, /<BarChart/);
+  assert.match(analyticsSrc, /<DonutChart/);
+
+  const adminJobsSrc = read('app/(drawer)/(tabs)/admin-jobs.tsx');
+  assert.doesNotMatch(adminJobsSrc, /pillText.*visibility/);
+  const jobDetailSrc = read('app/job/[id].tsx');
+  assert.match(jobDetailSrc, /!isAdmin/);
+
+  assert.equal(fs.existsSync(path.join(root, 'app/(drawer)/job-history.tsx')), true);
+  const drawerLayout = read('app/(drawer)/_layout.tsx');
+  assert.match(drawerLayout, /<Drawer\.Screen name="job-history"/);
+  const drawerContent = read('components/drawer-content.tsx');
+  assert.equal((drawerContent.match(/href:\s*'\/job-history'/g) || []).length, 2);
 });
