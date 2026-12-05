@@ -108,7 +108,7 @@ function Landing() {
             </div>
           </div>
 
-          <div className="relative overflow-hidden rounded-[24px] border border-white/70 bg-slate-950 p-5 sm:rounded-[32px] sm:p-8 text-white shadow-[0_24px_80px_rgba(15,23,42,0.25)]">
+          <div className="relative overflow-hidden rounded-3xl border border-white/70 bg-slate-950 p-5 sm:rounded-4xl sm:p-8 text-white shadow-[0_24px_80px_rgba(15,23,42,0.25)]">
             <div className="absolute inset-0 bg-[linear-gradient(145deg,_rgba(34,197,94,0.18),_rgba(14,165,233,0.2),_rgba(15,23,42,0.95))]" />
             <div className="relative">
               <p className="text-xs font-semibold uppercase tracking-[0.32em] text-cyan-200">

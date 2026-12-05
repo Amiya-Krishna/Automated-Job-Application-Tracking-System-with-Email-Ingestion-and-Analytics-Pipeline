@@ -292,7 +292,7 @@ function RoleChooser() {
           <Link
             key={c.role}
             to={`/login/${c.role}`}
-            className={`group flex min-h-[10rem] flex-col rounded-3xl border-2 border-slate-200 bg-white p-5 text-left shadow-sm outline-none transition focus-visible:ring-4 dark:border-slate-700 dark:bg-slate-900 ${c.ring}`}
+            className={`group flex min-h-40 flex-col rounded-3xl border-2 border-slate-200 bg-white p-5 text-left shadow-sm outline-none transition focus-visible:ring-4 dark:border-slate-700 dark:bg-slate-900 ${c.ring}`}
           >
             <span className="text-3xl" aria-hidden="true">{c.icon}</span>
             <span className="mt-3 text-lg font-bold text-slate-900 dark:text-slate-100">{c.title}</span>

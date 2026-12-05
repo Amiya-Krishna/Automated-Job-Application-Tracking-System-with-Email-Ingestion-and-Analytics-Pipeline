@@ -103,7 +103,7 @@ function ResumeVersions() {
                 <article key={r.id} data-testid={`resume-${r.id}`} className={`p-5 ${card} ${r.isActive ? "ring-2 ring-cyan-400" : ""}`}>
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold text-slate-900 dark:text-slate-100 break-words">{r.name}</p>
+                      <p className="font-semibold text-slate-900 dark:text-slate-100 wrap-break-word">{r.name}</p>
                       <p className="text-xs text-slate-500 dark:text-slate-400">Uploaded {fmtDate(r.createdAt)} · {r.factsCount} facts parsed · {r.versionCount} tailored version{r.versionCount === 1 ? "" : "s"}</p>
                     </div>
                     <div className="flex items-center gap-2">

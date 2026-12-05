@@ -83,7 +83,7 @@ function ConfirmDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={error ? errorId : undefined}
-        className="max-h-full w-full max-w-lg overflow-y-auto rounded-[24px] border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        className="max-h-full w-full max-w-lg overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900"
       >
         <form
           onSubmit={(e) => {

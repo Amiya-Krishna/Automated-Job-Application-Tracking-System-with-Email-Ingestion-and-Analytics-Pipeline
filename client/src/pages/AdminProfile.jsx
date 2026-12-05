@@ -130,7 +130,7 @@ function AdminProfile() {
             {/* Identity Header Card */}
             <section className="flex flex-col gap-5 rounded-[28px] border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-4">
-                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-slate-900 to-cyan-700 text-xl font-black text-white shadow-md">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-linear-to-br from-slate-900 to-cyan-700 text-xl font-black text-white shadow-md">
                   {initials}
                 </div>
                 <div>

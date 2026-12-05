@@ -88,11 +88,11 @@ function ChangeCard({ change, decision, reviewMode, readOnly, onDecide }) {
       <div className="mt-3 grid gap-3 md:grid-cols-2">
         <div>
           <p className="text-[11px] font-bold uppercase text-slate-400">Original</p>
-          <pre className="mt-1 whitespace-pre-wrap break-words rounded-xl bg-slate-50 dark:bg-slate-800 p-3 font-sans text-sm text-slate-700 dark:text-slate-300">{change.original}</pre>
+          <pre className="mt-1 whitespace-pre-wrap wrap-break-word rounded-xl bg-slate-50 dark:bg-slate-800 p-3 font-sans text-sm text-slate-700 dark:text-slate-300">{change.original}</pre>
         </div>
         <div>
           <p className="text-[11px] font-bold uppercase text-cyan-600">Tailored</p>
-          <pre className="mt-1 whitespace-pre-wrap break-words rounded-xl bg-cyan-50 dark:bg-cyan-950/40 p-3 font-sans text-sm text-slate-900 dark:text-slate-100">{change.proposed}</pre>
+          <pre className="mt-1 whitespace-pre-wrap wrap-break-word rounded-xl bg-cyan-50 dark:bg-cyan-950/40 p-3 font-sans text-sm text-slate-900 dark:text-slate-100">{change.proposed}</pre>
         </div>
       </div>
       <p className="mt-3 text-sm text-slate-600 dark:text-slate-300"><span className="font-semibold">Reason:</span> {change.reason}</p>
@@ -400,7 +400,7 @@ function ResumeTailoring() {
                     <button onClick={() => runTailor(false)} disabled={busy} className="mt-4 rounded-2xl bg-slate-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60">Generate tailored resume</button>
                   </div>
                 ) : (
-                  <pre data-testid="resume-preview" className="mt-3 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-2xl bg-slate-50 dark:bg-slate-800 p-4 font-sans text-sm text-slate-800 dark:text-slate-200">{shownText}</pre>
+                  <pre data-testid="resume-preview" className="mt-3 max-h-128 overflow-auto whitespace-pre-wrap rounded-2xl bg-slate-50 dark:bg-slate-800 p-4 font-sans text-sm text-slate-800 dark:text-slate-200">{shownText}</pre>
                 )}
               </div>
             </div>
