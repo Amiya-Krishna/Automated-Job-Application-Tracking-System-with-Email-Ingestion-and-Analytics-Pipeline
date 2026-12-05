@@ -1,4 +1,4 @@
-import { Link, router } from 'expo-router';
+import { Link, Redirect, router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,17 +10,22 @@ import { LoadingState } from '@/components/loading-state';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useAuth } from '@/hooks/use-auth';
 import { useApplications } from '@/hooks/use-applications';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useTheme } from '@/hooks/use-theme';
 import type { AppliedJob } from '@/types/applications';
 
-// Mirrors client/src/pages/Dashboard.jsx's own filter/sort controls over
-// the same GET /api/jobs/applied data — that endpoint has no query
-// params at all (see types/applications.ts's AppliedJob comment), so
-// both apps filter/sort the already-loaded list client-side, not a
-// fabricated server capability.
-const STATUS_FILTERS = ['All', 'Applied', 'Interview', 'Offer', 'Rejected'] as const;
+const STATUS_FILTERS = [
+  'All',
+  'Interested',
+  'Applied',
+  'Interview Scheduled',
+  'Assessment',
+  'Offer Received',
+  'Rejected',
+  'Withdrawn',
+] as const;
 type StatusFilter = (typeof STATUS_FILTERS)[number];
 
 const SORT_OPTIONS = [
@@ -31,6 +36,12 @@ const SORT_OPTIONS = [
 type SortValue = (typeof SORT_OPTIONS)[number]['value'];
 
 export default function ApplicationsScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('applications')) return <Redirect href="/" />;
+  return <ApplicationsScreenContent />;
+}
+
+function ApplicationsScreenContent() {
   const theme = useTheme();
   const { data, isLoading, isError, error, refetch, isRefetching } = useApplications();
 

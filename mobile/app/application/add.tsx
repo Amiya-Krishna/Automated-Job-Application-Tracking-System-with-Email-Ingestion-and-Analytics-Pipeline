@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { router } from 'expo-router';
+import { Redirect, router } from 'expo-router';
+import { useAuth } from '@/hooks/use-auth';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
@@ -21,6 +22,12 @@ import {
 } from '@/utils/application-validation';
 
 export default function AddApplicationScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('applications')) return <Redirect href="/" />;
+  return <AddApplicationScreenContent />;
+}
+
+function AddApplicationScreenContent() {
   const theme = useTheme();
   const createApplication = useCreateApplication();
   const [formError, setFormError] = useState<string | null>(null);

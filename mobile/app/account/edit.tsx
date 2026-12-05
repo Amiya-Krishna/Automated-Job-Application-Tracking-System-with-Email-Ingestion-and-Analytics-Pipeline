@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { router } from 'expo-router';
+import { Redirect, router } from 'expo-router';
+import { useAuth } from '@/hooks/use-auth';
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet } from 'react-native';
@@ -21,6 +22,7 @@ import {
 } from '@/utils/profile-validation';
 
 export default function EditProfileScreen() {
+  const { isAdmin, can } = useAuth();
   const theme = useTheme();
   const profile = useProfile();
   const updateProfile = useUpdateProfile();
@@ -52,6 +54,10 @@ export default function EditProfileScreen() {
       resumeText: profile.data.resume_text ?? '',
     });
   }, [profile.data, reset]);
+
+  if (isAdmin || !can('candidateProfile')) {
+    return <Redirect href="/profile" />;
+  }
 
   if (profile.isLoading) {
     return <LoadingState label="Loading your profile…" />;

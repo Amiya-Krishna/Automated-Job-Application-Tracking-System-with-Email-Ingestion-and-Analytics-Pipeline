@@ -8,6 +8,7 @@
  * matching (resume_text, skills, experience_years) are filled in, and
  * nothing it can't back up.
  */
+import { Redirect } from 'expo-router';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -21,6 +22,7 @@ import { SectionHeader } from '@/components/section-header';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useAuth } from '@/hooks/use-auth';
 import { useTheme } from '@/hooks/use-theme';
 import { useProfile } from '@/hooks/use-profile';
 import { useResumeDetail, useResumes } from '@/hooks/use-resume';
@@ -32,12 +34,14 @@ interface ChecklistItem {
 }
 
 export default function ResumeInsightsScreen() {
+  const { isAdmin, can } = useAuth();
   const theme = useTheme();
   const profile = useProfile();
   const resumes = useResumes();
   const activeResumeId = resumes.data?.activeResumeId ?? null;
   const activeResumeDetail = useResumeDetail(activeResumeId);
 
+  if (isAdmin || !can('resumes')) return <Redirect href="/" />;
   if (profile.isLoading || resumes.isLoading) return <LoadingState label="Loading your profile…" />;
   if (profile.isError) return <ErrorState error={profile.error} onRetry={profile.refetch} />;
 

@@ -1,5 +1,6 @@
-import { router } from 'expo-router';
+import { Redirect, router } from 'expo-router';
 import { useState } from 'react';
+import { useAuth } from '@/hooks/use-auth';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -68,6 +69,12 @@ function ConversionBar({ label, pct, tint, border }: { label: string; pct: strin
 }
 
 export default function AnalyticsScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('personalAnalytics')) return <Redirect href="/" />;
+  return <AnalyticsScreenContent />;
+}
+
+function AnalyticsScreenContent() {
   const theme = useTheme();
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';

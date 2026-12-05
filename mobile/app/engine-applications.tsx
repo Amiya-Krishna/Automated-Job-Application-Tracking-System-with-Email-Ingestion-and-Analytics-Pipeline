@@ -1,3 +1,4 @@
+import { Redirect } from 'expo-router';
 import { useState } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,6 +10,7 @@ import { StatusBadge } from '@/components/status-badge';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useAuth } from '@/hooks/use-auth';
 import {
   useEngineApplications,
   useRecordEngineOutcome,
@@ -29,6 +31,12 @@ function capitalize(value: string) {
 }
 
 export default function EngineApplicationsScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('applications')) return <Redirect href="/" />;
+  return <EngineApplicationsScreenContent />;
+}
+
+function EngineApplicationsScreenContent() {
   const theme = useTheme();
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_FILTERS)[number]>('');
   const [actingId, setActingId] = useState<number | null>(null);

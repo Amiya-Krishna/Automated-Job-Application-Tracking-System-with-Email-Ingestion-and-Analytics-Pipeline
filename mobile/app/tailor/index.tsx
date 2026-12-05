@@ -1,4 +1,5 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
+import { useAuth } from '@/hooks/use-auth';
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
@@ -199,6 +200,12 @@ function ChangeCard({
 }
 
 export default function TailorScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('resumeTailoring')) return <Redirect href="/" />;
+  return <TailorScreenContent />;
+}
+
+function TailorScreenContent() {
   const theme = useTheme();
 
   const {

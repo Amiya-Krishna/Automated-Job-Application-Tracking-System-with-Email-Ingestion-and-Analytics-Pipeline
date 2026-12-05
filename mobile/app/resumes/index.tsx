@@ -1,5 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
-import { router } from 'expo-router';
+import { Redirect, router } from 'expo-router';
+import { useAuth } from '@/hooks/use-auth';
 import { useState } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -124,6 +125,12 @@ function ResumeCard({ r, busy, onUse, onDelete }: { r: ResumeListItem; busy: boo
 }
 
 export default function MyResumesScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('resumes')) return <Redirect href="/" />;
+  return <MyResumesScreenContent />;
+}
+
+function MyResumesScreenContent() {
   const theme = useTheme();
   const list = useResumes();
   const activate = useActivateResume();

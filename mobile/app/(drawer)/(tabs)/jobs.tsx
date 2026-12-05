@@ -1,166 +1,257 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { Redirect } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet } from 'react-native';
+import { Alert, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Button } from '@/components/button';
+import { Card } from '@/components/card';
 import { EmptyState } from '@/components/empty-state';
-import { FilterChips } from '@/components/filter-chips';
-import { SearchBar } from '@/components/search-bar';
 import { ErrorState } from '@/components/error-state';
+import { FilterChips } from '@/components/filter-chips';
 import { JobCard } from '@/components/job-card';
 import { LoadingState } from '@/components/loading-state';
 import { ScreenHeader } from '@/components/screen-header';
+import { SearchBar } from '@/components/search-bar';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Layout, Spacing } from '@/constants/theme';
-import { useApplications } from '@/hooks/use-applications';
+import { Layout, Radius, Spacing } from '@/constants/theme';
+import { useApplications, useTrackEngineJob } from '@/hooks/use-applications';
+import { useAuth } from '@/hooks/use-auth';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
+import { useSavedFilterMutations, useSavedFilters } from '@/hooks/use-filters';
 import { useJobsInfinite } from '@/hooks/use-jobs';
 import { useSavedJobs } from '@/hooks/use-saved-jobs';
-import { useAuth } from '@/hooks/use-auth';
+import { useSources } from '@/hooks/use-sources';
 import { useTheme } from '@/hooks/use-theme';
 import type { EngineJob } from '@/types/jobs';
 
-// GET /api/engine/jobs has no free-text search param (verified by
-// reading engineJobsRoutes.js) — only `status` and `minScore`. So search
-// here filters what's already been loaded into the infinite-query cache,
-// client-side, rather than inventing a backend search endpoint. `status`
-// is a real query param too, but every job in this database is always
-// "new" in practice (nothing in the ingestion pipeline ever changes it —
-// see types/jobs.ts's EngineJob.status comment), so no status filter UI
-// is built: it would have exactly one option that does anything.
-const MIN_SCORE_OPTIONS = [
-  { label: 'All matches', value: 'all' },
-  { label: '70%+', value: '70' },
-  { label: '85%+', value: '85' },
+const VISIBILITY_OPTIONS = [
+  { label: 'All Visibility', value: 'ALL' },
+  { label: 'Global Jobs', value: 'GLOBAL' },
+  { label: 'Personal Jobs', value: 'PRIVATE' },
+] as const;
+
+const SOURCE_OPTIONS = [
+  { label: 'All Sources', value: 'ALL' },
+  { label: 'Discovery', value: 'DISCOVERY' },
+  { label: 'Manual', value: 'MANUAL' },
+  { label: 'Email', value: 'EMAIL' },
+  { label: 'Extension', value: 'BROWSER_EXTENSION' },
+] as const;
+
+const REMOTE_OPTIONS = [
+  { label: 'All Work Modes', value: 'ALL' },
+  { label: 'Remote', value: 'remote' },
+  { label: 'Hybrid', value: 'hybrid' },
+  { label: 'Onsite', value: 'onsite' },
+] as const;
+
+const SORT_OPTIONS = [
+  { label: 'Newest', value: 'newest' },
+  { label: 'Best Match', value: 'score' },
+  { label: 'Company A–Z', value: 'company' },
 ] as const;
 
 export default function JobsScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('matchedJobs')) return <Redirect href="/" />;
+  return <JobsScreenContent />;
+}
+
+function JobsScreenContent() {
   const theme = useTheme();
-  // Set by the Dashboard's search bar (components/dashboard-header.tsx),
-  // which navigates here with `?q=...` rather than lifting search state
-  // into a shared store — this screen already owns its own searchText,
-  // this just seeds its initial value.
-  const { q } = useLocalSearchParams<{ q?: string }>();
-  const [searchText, setSearchText] = useState(q ?? '');
-  const [minScoreKey, setMinScoreKey] = useState<'all' | '70' | '85'>('all');
-  const minScore = minScoreKey === 'all' ? undefined : Number(minScoreKey);
-  const { isAdmin } = useAuth();
-  const debouncedSearch = useDebouncedValue(searchText);
+  const [searchText, setSearchText] = useState('');
+  const [visibility, setVisibility] = useState<string>('ALL');
+  const [source, setSource] = useState<string>('ALL');
+  const [remoteType, setRemoteType] = useState<string>('ALL');
+  const [sort, setSort] = useState<string>('newest');
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+
+  const debouncedSearch = useDebouncedValue(searchText, 300);
+
+  const queryParams = useMemo(
+    () => ({
+      q: debouncedSearch.trim() || undefined,
+      visibility: visibility === 'ALL' ? undefined : visibility,
+      source: source === 'ALL' ? undefined : source,
+      remoteType: remoteType === 'ALL' ? undefined : remoteType,
+      bookmarked: bookmarkedOnly ? true : undefined,
+      sort,
+      pageSize: 25,
+    }),
+    [debouncedSearch, visibility, source, remoteType, bookmarkedOnly, sort],
+  );
+
+  const jobsQ = useJobsInfinite(queryParams);
+  const sourcesQ = useSources();
+  const appsQ = useApplications();
   const { isSaved, toggleSaved } = useSavedJobs();
+  const trackJob = useTrackEngineJob();
+  const presetsQ = useSavedFilters();
+  const presetMutations = useSavedFilterMutations();
 
-  const {
-    data,
-    isLoading,
-    isError,
-    error,
-    refetch,
-    isRefetching,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-  } = useJobsInfinite({ minScore });
-
-  const applications = useApplications();
-
-  // AppliedJob.engineJobId is a stringified job id (see
-  // appliedJobsService.js) — build the lookup once per applications
-  // refresh rather than re-scanning the list per JobCard render.
-  const appliedStatusByJobId = useMemo(() => {
-    const map = new Map<string, string>();
-    applications.data?.forEach((item) => {
-      if (item.engineJobId) map.set(item.engineJobId, item.status);
-    });
+  const sourceNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const src of sourcesQ.data ?? []) {
+      map.set(src.id, src.name);
+    }
     return map;
-  }, [applications.data]);
+  }, [sourcesQ.data]);
 
-  const jobs = useMemo<EngineJob[]>(() => data?.pages.flatMap((page) => page.jobs) ?? [], [data]);
+  const appliedStatusByJobId = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const app of appsQ.data ?? []) {
+      if (app.engineJobId) {
+        map.set(Number(app.engineJobId), app.status);
+      }
+    }
+    return map;
+  }, [appsQ.data]);
 
-  const filteredJobs = useMemo(() => {
-    const query = debouncedSearch.trim().toLowerCase();
-    if (!query) return jobs;
+  const jobs = useMemo(() => jobsQ.data?.pages.flatMap((page) => page.jobs) ?? [], [jobsQ.data]);
+  const totalCount = jobsQ.data?.pages[0]?.meta.total ?? jobs.length;
 
-    return jobs.filter((job) => {
-      const haystack = [job.title, job.companies?.name, job.location, job.job_sources?.name];
-      return haystack.some((field) => field?.toLowerCase().includes(query));
+  const saveCurrentPreset = () => {
+    const parts = [visibility !== 'ALL' ? visibility : null, remoteType !== 'ALL' ? remoteType : null, source !== 'ALL' ? source : null, debouncedSearch.trim() || null].filter(Boolean);
+    const name = parts.length > 0 ? parts.join(' · ') : `Feed (${sort})`;
+    void presetMutations.create.mutateAsync({
+      name,
+      filters: {
+        q: debouncedSearch.trim() || undefined,
+        visibility: visibility === 'ALL' ? undefined : visibility,
+        source: source === 'ALL' ? undefined : source,
+        remoteType: remoteType === 'ALL' ? undefined : remoteType,
+        bookmarked: bookmarkedOnly || undefined,
+        sort,
+      },
     });
-  }, [jobs, debouncedSearch]);
+  };
 
-  const isFiltering = debouncedSearch.trim().length > 0 || minScore !== undefined;
-  const noResultsFromFilters = isFiltering && jobs.length > 0 && filteredJobs.length === 0;
+  const applyPreset = (filters: Record<string, unknown>) => {
+    setSearchText(typeof filters.q === 'string' ? filters.q : '');
+    setVisibility(typeof filters.visibility === 'string' ? filters.visibility : 'ALL');
+    setSource(typeof filters.source === 'string' ? filters.source : 'ALL');
+    setRemoteType(typeof filters.remoteType === 'string' ? filters.remoteType : 'ALL');
+    setBookmarkedOnly(Boolean(filters.bookmarked));
+    setSort(typeof filters.sort === 'string' ? filters.sort : 'newest');
+  };
 
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView style={styles.safeArea} edges={['top']}>
-        <ScreenHeader title="Jobs" subtitle="Ranked by how well they match your profile" />
+        <ScreenHeader title="Matched Jobs" subtitle={`${totalCount} visible jobs (global + personal)`} />
 
-        <ThemedView style={styles.controls}>
-          <SearchBar value={searchText} onChangeText={setSearchText} placeholder="Search title, company, location…" />
-          <FilterChips
-            label="Minimum match score"
-            options={MIN_SCORE_OPTIONS}
-            value={minScoreKey}
-            onChange={setMinScoreKey}
+        <View style={styles.controls}>
+          <SearchBar
+            value={searchText}
+            onChangeText={setSearchText}
+            placeholder="Search role, company, location, or skill..."
           />
-          <ThemedView style={styles.directoryLinks}>
-            <Pressable accessibilityRole="button" onPress={() => router.push('/companies')} style={styles.directoryLink}>
-              <ThemedText type="smallBold" themeColor="tint">Browse companies ›</ThemedText>
-            </Pressable>
-            <Pressable accessibilityRole="button" onPress={() => router.push('/sources')} style={styles.directoryLink}>
-              <ThemedText type="smallBold" themeColor="tint">{isAdmin ? 'Sources & discovery ›' : 'My sources ›'}</ThemedText>
-            </Pressable>
-          </ThemedView>
-        </ThemedView>
 
-        {isLoading ? (
-          <LoadingState label="Loading matched jobs…" />
-        ) : isError && !filteredJobs.length ? (
-          <ErrorState error={error} onRetry={refetch} />
+          <FilterChips
+            options={VISIBILITY_OPTIONS}
+            value={visibility}
+            onChange={setVisibility}
+            label="Visibility filter"
+          />
+
+          <FilterChips options={SOURCE_OPTIONS} value={source} onChange={setSource} label="Source filter" />
+
+          <FilterChips options={REMOTE_OPTIONS} value={remoteType} onChange={setRemoteType} label="Work mode filter" />
+
+          <FilterChips options={SORT_OPTIONS} value={sort} onChange={setSort} label="Sort order" />
+
+          <View style={styles.presetToolbar}>
+            <Button
+              label={bookmarkedOnly ? 'Bookmarked Only ★' : 'All Jobs ☆'}
+              size="sm"
+              variant={bookmarkedOnly ? 'primary' : 'secondary'}
+              onPress={() => setBookmarkedOnly((prev) => !prev)}
+            />
+            <Button
+              label="Save Filter"
+              size="sm"
+              variant="ghost"
+              loading={presetMutations.create.isPending}
+              onPress={saveCurrentPreset}
+            />
+          </View>
+
+          {presetsQ.data && presetsQ.data.length > 0 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.presetsRow}>
+              {presetsQ.data.map((preset) => (
+                <Card key={preset.id} padding="two" style={styles.presetChip}>
+                  <Pressable onPress={() => applyPreset(preset.filters as Record<string, unknown>)}>
+                    <ThemedText type="caption" themeColor="tint">
+                      {preset.name}
+                    </ThemedText>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel={`Remove preset ${preset.name}`}
+                    onPress={() =>
+                      Alert.alert('Delete saved filter?', preset.name, [
+                        { text: 'Cancel', style: 'cancel' },
+                        { text: 'Delete', style: 'destructive', onPress: () => void presetMutations.remove.mutateAsync(preset.id) },
+                      ])
+                    }>
+                    <ThemedText type="caption" themeColor="danger">
+                      ✕
+                    </ThemedText>
+                  </Pressable>
+                </Card>
+              ))}
+            </ScrollView>
+          ) : null}
+        </View>
+
+        {jobsQ.isLoading ? (
+          <LoadingState label="Loading visible jobs…" />
+        ) : jobsQ.isError ? (
+          <ErrorState error={jobsQ.error} onRetry={() => void jobsQ.refetch()} />
         ) : (
           <FlatList<EngineJob>
-            data={filteredJobs}
+            data={jobs}
             keyExtractor={(item) => String(item.id)}
+            contentContainerStyle={styles.listContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={jobsQ.isRefetching && !jobsQ.isFetchingNextPage}
+                onRefresh={() => void jobsQ.refetch()}
+                tintColor={theme.tint}
+              />
+            }
+            ItemSeparatorComponent={() => <View style={{ height: Spacing.two }} />}
             renderItem={({ item }) => (
               <JobCard
                 item={item}
-                sourceName={item.job_sources?.name ?? undefined}
-                appliedStatus={appliedStatusByJobId.get(String(item.id))}
-                isSaved={isSaved(item.id)}
-                onToggleSaved={() => toggleSaved(item)}
+                sourceName={item.job_sources?.name ?? (item.source_id ? sourceNameById.get(item.source_id) : undefined)}
+                appliedStatus={appliedStatusByJobId.get(item.id) ?? item.trackedJob?.status ?? undefined}
+                isSaved={isSaved(item.id, item.isBookmarked)}
+                onToggleSaved={() => void toggleSaved(item)}
+                onQuickTrack={() =>
+                  void trackJob.mutateAsync({ jobId: item.id, input: { status: 'Interested' } })
+                }
               />
             )}
-            ItemSeparatorComponent={() => <ThemedView style={{ height: Spacing.two }} />}
-            contentContainerStyle={styles.listContent}
-            keyboardShouldPersistTaps="handled"
-            removeClippedSubviews
-            initialNumToRender={10}
-            maxToRenderPerBatch={10}
-            windowSize={7}
-            refreshControl={
-              <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={theme.tint} />
-            }
             onEndReachedThreshold={0.4}
             onEndReached={() => {
-              if (hasNextPage && !isFetchingNextPage) fetchNextPage();
+              if (jobsQ.hasNextPage && !jobsQ.isFetchingNextPage) {
+                void jobsQ.fetchNextPage();
+              }
             }}
-            ListFooterComponent={isFetchingNextPage ? <ActivityIndicator color={theme.tint} /> : null}
             ListEmptyComponent={
-              noResultsFromFilters ? (
-                <EmptyState
-                  title="No jobs match"
-                  subtitle="Try a different search term or a lower match threshold. More matches may also be waiting further down the list — keep scrolling."
-                  actionLabel="Clear search & filters"
-                  onActionPress={() => {
-                    setSearchText('');
-                    setMinScoreKey('all');
-                  }}
-                />
-              ) : (
-                <EmptyState
-                  title="No jobs found yet"
-                  subtitle="Run a discovery scrape or check back later — matched jobs will appear here."
-                />
-              )
+              <EmptyState
+                title="No jobs match your filters"
+                subtitle="Try clearing filters or broadening your search query."
+                actionLabel="Reset filters"
+                onActionPress={() => {
+                  setSearchText('');
+                  setVisibility('ALL');
+                  setSource('ALL');
+                  setRemoteType('ALL');
+                  setBookmarkedOnly(false);
+                }}
+              />
             }
           />
         )}
@@ -172,8 +263,9 @@ export default function JobsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   safeArea: { flex: 1, gap: Spacing.two },
-  controls: { gap: 12, paddingHorizontal: Layout.gutter, paddingBottom: 4, backgroundColor: 'transparent' },
-  directoryLinks: { flexDirection: 'row', flexWrap: 'wrap', columnGap: Spacing.four, backgroundColor: 'transparent' },
-  directoryLink: { minHeight: 36, justifyContent: 'center' },
-  listContent: { flexGrow: 1, paddingHorizontal: Layout.gutter, paddingTop: 4, paddingBottom: Spacing.six, gap: Spacing.two },
+  controls: { paddingHorizontal: Layout.gutter, gap: Spacing.two },
+  presetToolbar: { flexDirection: 'row', gap: Spacing.two, alignItems: 'center' },
+  presetsRow: { gap: Spacing.two, paddingVertical: 2 },
+  presetChip: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: Radius.pill },
+  listContent: { flexGrow: 1, paddingHorizontal: Layout.gutter, paddingBottom: Spacing.five },
 });

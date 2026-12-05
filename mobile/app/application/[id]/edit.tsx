@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { router, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
+import { useAuth } from '@/hooks/use-auth';
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
@@ -24,10 +25,16 @@ import {
 } from '@/utils/application-validation';
 
 function isTrackedJobStatus(value: string): value is TrackedJobStatus {
-  return (TRACKED_JOB_STATUSES as readonly string[]).includes(value);
+  return [...TRACKED_JOB_STATUSES, 'Interview', 'Offer', 'Wishlist'].includes(value);
 }
 
 export default function EditApplicationScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('applications')) return <Redirect href="/" />;
+  return <EditApplicationScreenContent />;
+}
+
+function EditApplicationScreenContent() {
   const theme = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const trackedJobId = Number(id);
@@ -56,10 +63,12 @@ export default function EditApplicationScreen() {
       role: application.title,
       status: isTrackedJobStatus(application.status) ? application.status : 'Applied',
       location: application.location ?? '',
+      remoteType: application.remoteType ?? '',
+      experienceLevel: application.experienceLevel ?? '',
+      jobType: application.jobType ?? '',
+      salaryText: application.salaryText ?? '',
       notes: application.notes ?? '',
       sourceUrl: application.sourceUrl ?? '',
-      // appliedDate is a DATE column that may serialize as a full
-      // timestamp string — trim to yyyy-mm-dd for the text field.
       applicationDate: application.appliedDate ? application.appliedDate.slice(0, 10) : '',
       interviewDate: application.interviewDate ? application.interviewDate.slice(0, 10) : '',
       description: '',

@@ -1,137 +1,114 @@
-import { Link, router } from 'expo-router';
+import { Redirect, router } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet } from 'react-native';
+import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ApplicationRow } from '@/components/application-row';
+import { Button } from '@/components/button';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
 import { Fab } from '@/components/fab';
 import { FilterChips } from '@/components/filter-chips';
+import { LoadingState } from '@/components/loading-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { SearchBar } from '@/components/search-bar';
-import { LoadingState } from '@/components/loading-state';
-import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Layout, Spacing } from '@/constants/theme';
 import { useApplications } from '@/hooks/use-applications';
+import { useAuth } from '@/hooks/use-auth';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useTheme } from '@/hooks/use-theme';
 import type { AppliedJob } from '@/types/applications';
 
-// Mirrors client/src/pages/Dashboard.jsx's own filter/sort controls over
-// the same GET /api/jobs/applied data — that endpoint has no query
-// params at all (see types/applications.ts's AppliedJob comment), so
-// both apps filter/sort the already-loaded list client-side, not a
-// fabricated server capability.
-const STATUS_FILTERS = ['All', 'Applied', 'Interview', 'Offer', 'Rejected'] as const;
-type StatusFilter = (typeof STATUS_FILTERS)[number];
-const STATUS_OPTIONS = STATUS_FILTERS.map((s) => ({ label: s, value: s }));
-
-const SORT_OPTIONS = [
-  { label: 'Newest first', value: 'newest' },
-  { label: 'Oldest first', value: 'oldest' },
-  { label: 'Company A–Z', value: 'company' },
+const STATUS_OPTIONS = [
+  { label: 'All', value: 'All' },
+  { label: 'Interested', value: 'Interested' },
+  { label: 'Applied', value: 'Applied' },
+  { label: 'Interview', value: 'Interview Scheduled' },
+  { label: 'Assessment', value: 'Assessment' },
+  { label: 'Offer', value: 'Offer Received' },
+  { label: 'Rejected', value: 'Rejected' },
+  { label: 'Withdrawn', value: 'Withdrawn' },
 ] as const;
-type SortValue = (typeof SORT_OPTIONS)[number]['value'];
 
-export default function ApplicationsScreen() {
+export default function ApplicationsTabScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('applications')) return <Redirect href="/" />;
+  return <ApplicationsTabContent />;
+}
+
+function ApplicationsTabContent() {
   const theme = useTheme();
   const { data, isLoading, isError, error, refetch, isRefetching } = useApplications();
-
   const [searchText, setSearchText] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
-  const [sort, setSort] = useState<SortValue>('newest');
-  const debouncedSearch = useDebouncedValue(searchText);
+  const [statusFilter, setStatusFilter] = useState<string>('All');
+  const debouncedSearch = useDebouncedValue(searchText, 250);
 
-  const visibleApplications = useMemo(() => {
-    const query = debouncedSearch.trim().toLowerCase();
-
-    const filtered = (data ?? []).filter((item) => {
-      if (statusFilter !== 'All' && item.status !== statusFilter) return false;
-      if (!query) return true;
-      return [item.title, item.company, item.location].some((field) =>
-        field?.toLowerCase().includes(query),
-      );
+  const visible = useMemo(() => {
+    const q = debouncedSearch.trim().toLowerCase();
+    return (data ?? []).filter((item) => {
+      if (statusFilter !== 'All') {
+        const s = (item.status || '').toLowerCase();
+        const target = statusFilter.toLowerCase();
+        const interviewMatch = target === 'interview scheduled' && (s === 'interview' || s === 'interview scheduled');
+        const offerMatch = target === 'offer received' && (s === 'offer' || s === 'offer received');
+        if (s !== target && !interviewMatch && !offerMatch) return false;
+      }
+      if (!q) return true;
+      return `${item.title} ${item.company} ${item.location ?? ''} ${item.notes ?? ''}`.toLowerCase().includes(q);
     });
-
-    return [...filtered].sort((a, b) => {
-      if (sort === 'company') return a.company.localeCompare(b.company);
-      const dateDelta = new Date(a.appliedDate).getTime() - new Date(b.appliedDate).getTime();
-      return sort === 'oldest' ? dateDelta : -dateDelta;
-    });
-  }, [data, debouncedSearch, statusFilter, sort]);
-
-  const isFiltering = statusFilter !== 'All' || debouncedSearch.trim().length > 0;
-  const noResultsFromFilters = isFiltering && (data?.length ?? 0) > 0 && visibleApplications.length === 0;
-  const total = data?.length ?? 0;
+  }, [data, statusFilter, debouncedSearch]);
 
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView style={styles.safeArea} edges={['top']}>
         <ScreenHeader
-          title="Tracker"
-          subtitle={total ? `${visibleApplications.length} of ${total} application${total === 1 ? '' : 's'}` : 'Every application in your pipeline'}
+          title="Job Tracker"
+          subtitle={`${data?.length ?? 0} tracked applications`}
+          right={
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              <Button label="Queue" size="sm" variant="ghost" onPress={() => router.push('/engine-applications')} />
+            </View>
+          }
         />
 
-        <ThemedView style={styles.controls}>
-          <SearchBar value={searchText} onChangeText={setSearchText} placeholder="Search title, company, location…" />
-          <FilterChips label="Filter by status" options={STATUS_OPTIONS} value={statusFilter} onChange={setStatusFilter} />
-          <FilterChips label="Sort applications" options={SORT_OPTIONS} value={sort} onChange={setSort} />
-        </ThemedView>
+        <View style={styles.controls}>
+          <SearchBar value={searchText} onChangeText={setSearchText} placeholder="Search company, role, notes..." />
+          <FilterChips
+            options={STATUS_OPTIONS}
+            value={statusFilter}
+            onChange={setStatusFilter}
+            label="Filter applications by status"
+          />
+        </View>
 
         {isLoading ? (
           <LoadingState label="Loading your applications…" />
-        ) : isError && !data ? (
-          <ErrorState error={error} onRetry={refetch} />
+        ) : isError ? (
+          <ErrorState error={error} onRetry={() => void refetch()} />
         ) : (
           <FlatList<AppliedJob>
-            data={visibleApplications}
+            data={visible}
             keyExtractor={(item) => item.id}
-            renderItem={({ item }) => <ApplicationRow item={item} />}
-            ItemSeparatorComponent={() => <ThemedView style={{ height: Spacing.two }} />}
             contentContainerStyle={styles.listContent}
-            keyboardShouldPersistTaps="handled"
-            removeClippedSubviews
-            initialNumToRender={10}
-            maxToRenderPerBatch={10}
-            windowSize={7}
             refreshControl={
-              <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={theme.tint} />
+              <RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} tintColor={theme.tint} />
             }
-            ListFooterComponent={
-              total > 0 ? (
-                <Link href="/engine-applications" style={styles.engineQueueLink}>
-                  <ThemedText type="small" themeColor="textSecondary">
-                    View the automated apply-engine&apos;s raw queue →
-                  </ThemedText>
-                </Link>
-              ) : null
-            }
+            ItemSeparatorComponent={() => <View style={{ height: Spacing.two }} />}
+            renderItem={({ item }) => <ApplicationRow item={item} />}
             ListEmptyComponent={
-              noResultsFromFilters ? (
-                <EmptyState
-                  title="No applications match"
-                  subtitle="Try a different search or filter."
-                  actionLabel="Clear search & filters"
-                  onActionPress={() => {
-                    setSearchText('');
-                    setStatusFilter('All');
-                  }}
-                />
-              ) : (
-                <EmptyState
-                  title="No applications yet"
-                  subtitle="Applications you add, import from Gmail, or apply to will show up here."
-                  actionLabel="Add your first application"
-                  onActionPress={() => router.push('/application/add')}
-                />
-              )
+              <EmptyState
+                title={statusFilter === 'All' ? 'No applications tracked yet' : `No ${statusFilter} entries`}
+                subtitle="Track jobs from the Matched Jobs tab or add one manually."
+                actionLabel="+ Add Application"
+                onActionPress={() => router.push('/application/add')}
+              />
             }
           />
         )}
+
+        <Fab label="Add job" onPress={() => router.push('/application/add')} />
       </SafeAreaView>
-      <Fab label="Add" onPress={() => router.push('/application/add')} />
     </ThemedView>
   );
 }
@@ -139,7 +116,6 @@ export default function ApplicationsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   safeArea: { flex: 1, gap: Spacing.two },
-  controls: { gap: 10, paddingHorizontal: Layout.gutter, paddingBottom: 4, backgroundColor: 'transparent' },
-  engineQueueLink: { paddingVertical: Spacing.three, minHeight: 44 },
-  listContent: { flexGrow: 1, paddingHorizontal: Layout.gutter, paddingTop: 4, paddingBottom: 140 },
+  controls: { paddingHorizontal: Layout.gutter, gap: Spacing.two },
+  listContent: { flexGrow: 1, paddingHorizontal: Layout.gutter, paddingBottom: 96 },
 });

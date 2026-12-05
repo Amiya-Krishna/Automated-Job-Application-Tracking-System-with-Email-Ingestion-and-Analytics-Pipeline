@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet } from 'react-native';
@@ -9,9 +10,11 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
 import { useCreateApplication } from '@/hooks/use-applications';
+import { useAuth } from '@/hooks/use-auth';
 import { useConnectGmail, useDisconnectGmail, useScanGmail } from '@/hooks/use-gmail';
 import { useGmailStatus } from '@/hooks/use-gmail-status';
 import { useTheme } from '@/hooks/use-theme';
+import { importGmailJob } from '@/services/gmail';
 import type { GmailScanResult } from '@/types/gmail';
 import { ApiError } from '@/types/api';
 import { parseJobEmail } from '@/utils/email-parser';
@@ -26,6 +29,8 @@ import { parseJobEmail } from '@/utils/email-parser';
  */
 export default function GmailIntegrationScreen() {
   const theme = useTheme();
+  const { isAdmin } = useAuth();
+  const queryClient = useQueryClient();
   const gmail = useGmailStatus();
 
   const connectGmail = useConnectGmail();
@@ -84,7 +89,18 @@ export default function GmailIntegrationScreen() {
     setAddedResult(null);
     scanGmail.mutate(undefined, {
       onSuccess: (messages) => {
-        const parsed = messages.map((msg) => ({ ...msg, parsed: parseJobEmail(`${msg.subject}\n${msg.snippet}`) }));
+        const parsed = messages.map((msg) => {
+          const fallback = parseJobEmail(`${msg.subject}\n${msg.snippet}`);
+          return {
+            ...msg,
+            parsed: {
+              ...fallback,
+              company: msg.company?.trim() || fallback.company,
+              role: msg.role?.trim() || fallback.role,
+              status: msg.status?.trim() || fallback.status,
+            },
+          };
+        });
         setScanResults(parsed);
         if (parsed.length === 0) {
           Alert.alert('No matching emails found in the last 30 days');
@@ -94,8 +110,34 @@ export default function GmailIntegrationScreen() {
     });
   };
 
-  const handleAddToPipeline = (item: GmailScanResult) => {
+  const handleAddToPipeline = async (item: GmailScanResult) => {
     setAddingId(item.id);
+    if (isAdmin) {
+      try {
+        const imported = (await importGmailJob({
+          company: item.parsed.company || 'Unknown company',
+          role: item.parsed.role || 'Unknown role',
+          status: item.parsed.status,
+          interviewDate: item.parsed.interviewDate || null,
+          notes: `Imported from Gmail: "${item.subject}"`,
+        })) as { data?: { id?: number; duplicate?: boolean } };
+        setScanResults((prev) => prev?.filter((r) => r.id !== item.id) ?? null);
+        setAddedResult({
+          id: Number(imported?.data?.id ?? 0),
+          company: item.parsed.company || 'Unknown company',
+          role: item.parsed.role || 'Unknown role',
+          duplicate: Boolean(imported?.data?.duplicate),
+        });
+        void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs'] });
+        void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
+      } catch (err) {
+        Alert.alert('Failed to publish', err instanceof ApiError ? err.message : 'Please try again.');
+      } finally {
+        setAddingId(null);
+      }
+      return;
+    }
+
     createApplication.mutate(
       {
         company: item.parsed.company || 'Unknown company',
@@ -139,9 +181,9 @@ export default function GmailIntegrationScreen() {
             </ThemedText>
           </ThemedView>
           <ThemedText type="small" themeColor="textSecondary">
-            Scan your inbox for interview invites, offers, and rejections, and add them straight to
-            your pipeline — the same Gmail integration available on the web app and browser
-            extension. Only read-only access is requested and email content is never stored.
+            {isAdmin
+              ? 'Scan your connected inbox to publish verified job announcements straight into the Global platform catalog. Read-only access; raw email content is never stored.'
+              : 'Scan your inbox for interview invites, offers, and rejections, and add them straight to your private pipeline. Read-only access; email content is never stored.'}
           </ThemedText>
 
           {connected ? (
@@ -201,11 +243,15 @@ export default function GmailIntegrationScreen() {
                 onPress={() => {
                   const id = addedResult.id;
                   setAddedResult(null);
-                  router.push({ pathname: '/application/[id]', params: { id: String(id) } });
+                  if (isAdmin) {
+                    router.navigate('/admin-jobs');
+                  } else {
+                    router.push({ pathname: '/application/[id]', params: { id: String(id) } });
+                  }
                 }}
                 style={[styles.primaryButton, styles.viewApplicationButton, { backgroundColor: theme.tint }]}>
                 <ThemedText type="smallBold" style={styles.primaryButtonText}>
-                  View Application
+                  {isAdmin ? 'Open System Catalog' : 'View Application'}
                 </ThemedText>
               </Pressable>
               <Pressable accessibilityRole="button" onPress={() => setAddedResult(null)} style={styles.dismissButton}>

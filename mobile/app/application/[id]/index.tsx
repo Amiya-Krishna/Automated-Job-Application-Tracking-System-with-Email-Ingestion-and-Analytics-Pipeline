@@ -1,9 +1,10 @@
 import * as WebBrowser from 'expo-web-browser';
-import { router, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Button } from '@/components/button';
 import { ErrorState } from '@/components/error-state';
 import { LoadingState } from '@/components/loading-state';
 import { StatusBadge } from '@/components/status-badge';
@@ -12,11 +13,15 @@ import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
 import {
   useApplication,
+  useApplicationHistory,
   useDeleteApplication,
   useEngineApplicationForJob,
   useRecordEngineOutcome,
   useSubmitEngineApplication,
 } from '@/hooks/use-applications';
+import { useAuth } from '@/hooks/use-auth';
+import { useJobNotes, useNoteMutations } from '@/hooks/use-notes';
+import { useReminderMutations, useReminders } from '@/hooks/use-reminders';
 import { useTheme } from '@/hooks/use-theme';
 import { ApiError } from '@/types/api';
 import { OUTCOME_STATUSES, type OutcomeStatus } from '@/types/applications';
@@ -35,13 +40,22 @@ function Field({ label, value }: { label: string; value?: string | null }) {
 }
 
 export default function ApplicationDetailScreen() {
+  const { isAdmin, can } = useAuth();
+  if (isAdmin || !can('applications')) return <Redirect href="/" />;
+  return <ApplicationDetailContent />;
+}
+
+function ApplicationDetailContent() {
   const theme = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const trackedJobId = Number(id);
 
   const { application, isLoading, isError, error, refetch } = useApplication(trackedJobId);
-  // AppliedJob.engineJobId is a stringified BigInt (see appliedJobsService.js);
-  // EngineApplication.job_id is a plain number — convert once, here.
+  const historyQ = useApplicationHistory(trackedJobId);
+  const notesQ = useJobNotes({ trackedJobId });
+  const noteMutations = useNoteMutations();
+  const remindersQ = useReminders({ trackedJobId });
+  const reminderMutations = useReminderMutations();
   const engineJobId = application?.engineJobId ? Number(application.engineJobId) : null;
   const engineApplication = useEngineApplicationForJob(engineJobId);
 
@@ -49,6 +63,7 @@ export default function ApplicationDetailScreen() {
   const outcomeMutation = useRecordEngineOutcome();
   const deleteMutation = useDeleteApplication();
   const [actionError, setActionError] = useState<string | null>(null);
+  const [noteText, setNoteText] = useState('');
 
   if (isLoading || application === undefined) {
     return <LoadingState label="Loading application…" />;
@@ -187,11 +202,107 @@ export default function ApplicationDetailScreen() {
           <ThemedView style={styles.fieldGroup}>
             <Field label="Applied" value={formatDate(application.appliedDate)} />
             <Field label="Source" value={application.source} />
+            <Field label="Work mode" value={application.remoteType} />
+            <Field label="Experience level" value={application.experienceLevel} />
+            <Field label="Job type" value={application.jobType} />
+            <Field label="Salary / stipend" value={application.salaryText} />
             <Field label="Interview date" value={application.interviewDate} />
             {application.matchScore !== null ? (
               <Field label="Match score" value={formatPercent(application.matchScore)} />
             ) : null}
             <Field label="Notes" value={application.notes} />
+          </ThemedView>
+
+          <ThemedView type="backgroundElement" style={styles.engineSection}>
+            <ThemedText type="smallBold">Status History</ThemedText>
+            {historyQ.isLoading ? (
+              <ThemedText type="small" themeColor="textSecondary">Loading timeline…</ThemedText>
+            ) : (historyQ.data ?? []).length > 0 ? (
+              (historyQ.data ?? []).map((entry) => (
+                <View key={entry.id} style={{ gap: 2 }}>
+                  <ThemedText type="smallBold">
+                    {entry.previousStatus ? `${entry.previousStatus} → ${entry.newStatus}` : entry.newStatus}
+                  </ThemedText>
+                  <ThemedText type="caption" themeColor="textSecondary">
+                    {formatDate(entry.createdAt)}
+                    {entry.note ? ` · ${entry.note}` : ''}
+                  </ThemedText>
+                </View>
+              ))
+            ) : (
+              <ThemedText type="small" themeColor="textSecondary">No status changes recorded yet.</ThemedText>
+            )}
+          </ThemedView>
+
+          <ThemedView type="backgroundElement" style={styles.engineSection}>
+            <ThemedText type="smallBold">Application Notes</ThemedText>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <TextInput
+                value={noteText}
+                onChangeText={setNoteText}
+                placeholder="Add interview prep or follow-up note..."
+                placeholderTextColor={theme.textSecondary}
+                style={{
+                  flex: 1,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  color: theme.text,
+                }}
+              />
+              <Button
+                label="Add"
+                size="sm"
+                loading={noteMutations.create.isPending}
+                onPress={() => {
+                  if (!noteText.trim()) return;
+                  void noteMutations.create
+                    .mutateAsync({ trackedJobId, category: 'general', content: noteText.trim() })
+                    .then(() => setNoteText(''));
+                }}
+              />
+            </View>
+            {(notesQ.data ?? []).map((n) => (
+              <View key={n.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <ThemedText type="small" style={{ flex: 1 }}>• {n.content}</ThemedText>
+                <Button label="Delete" size="sm" variant="ghost" onPress={() => void noteMutations.remove.mutateAsync(n.id)} />
+              </View>
+            ))}
+          </ThemedView>
+
+          <ThemedView type="backgroundElement" style={styles.engineSection}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <ThemedText type="smallBold">Reminders</ThemedText>
+              <Button
+                label="+ Tomorrow"
+                size="sm"
+                variant="secondary"
+                loading={reminderMutations.create.isPending}
+                onPress={() =>
+                  void reminderMutations.create.mutateAsync({
+                    trackedJobId,
+                    title: `Follow up: ${application.title}`,
+                    type: 'follow_up',
+                    dueAt: new Date(Date.now() + 86400000).toISOString(),
+                  })
+                }
+              />
+            </View>
+            {(remindersQ.data?.data ?? []).map((rem) => (
+              <View key={rem.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <ThemedText type="small" style={{ flex: 1, textDecorationLine: rem.completed ? 'line-through' : 'none' }}>
+                  {rem.title} ({formatDate(rem.dueAt)})
+                </ThemedText>
+                <Button
+                  label={rem.completed ? 'Reopen' : 'Done'}
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => void reminderMutations.update.mutateAsync({ id: rem.id, input: { completed: !rem.completed } })}
+                />
+              </View>
+            ))}
           </ThemedView>
 
           {application.sourceUrl ? (
