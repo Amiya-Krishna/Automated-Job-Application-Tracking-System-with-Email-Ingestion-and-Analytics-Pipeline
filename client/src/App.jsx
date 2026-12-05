@@ -35,6 +35,7 @@ const ResumeVersions = lazy(() => import("./pages/ResumeVersions"));
 const Companies = lazy(() => import("./pages/Companies"));
 const Sources = lazy(() => import("./pages/Sources"));
 const Integrations = lazy(() => import("./pages/Integrations"));
+const JobHistory = lazy(() => import("./pages/JobHistory"));
 
 const NotFound = lazy(() => import("./pages/NotFound"));
 
@@ -81,6 +82,7 @@ function App() {
           <Route path="/resumes" element={<UserRoute adminFallback="/admin"><ResumeVersions /></UserRoute>} />
 
           {/* Role-aware Shared Routes (Admin & User both supported with backend isolation) */}
+          <Route path="/jobs/history" element={<ProtectedRoute><JobHistory /></ProtectedRoute>} />
           <Route path="/companies" element={<ProtectedRoute><Companies /></ProtectedRoute>} />
           <Route path="/sources" element={<ProtectedRoute><Sources /></ProtectedRoute>} />
           <Route path="/integrations" element={<ProtectedRoute><Integrations /></ProtectedRoute>} />

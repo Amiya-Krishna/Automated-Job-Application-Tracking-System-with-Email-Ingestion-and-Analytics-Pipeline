@@ -13,6 +13,7 @@ const USER_NAV_GROUPS = [
       { to: "/matched-jobs", label: "Matched Jobs", icon: "✦" },
       { to: "/saved-jobs", label: "Saved Jobs", icon: "★" },
       { to: "/applied-jobs", label: "Applied Jobs", icon: "✓" },
+      { to: "/jobs/history", label: "Job History", icon: "◷" },
       { to: "/reminders", label: "Reminders", icon: "⏰" },
     ],
   },
@@ -42,6 +43,7 @@ const ADMIN_NAV_GROUPS = [
       { to: "/admin", label: "Overview", icon: "◈" },
       { to: "/admin/users", label: "User Management", icon: "⚑" },
       { to: "/admin/matched-jobs", label: "Matched Jobs", icon: "✦" },
+      { to: "/jobs/history", label: "Job History", icon: "◷" },
       { to: "/job-discovery", label: "Job Discovery", icon: "⌕" },
     ],
   },
@@ -87,7 +89,7 @@ function NavList({ groups, isActive, onNavigate, isAdmin, ctaTo, ctaLabel }) {
                     key={item.to}
                     to={item.to}
                     onClick={onNavigate}
-                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-semibold transition ${
+                    className={`flex min-h-10 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-semibold transition ${
                       active
                         ? "bg-slate-950 text-white dark:bg-cyan-600 dark:text-white"
                         : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
@@ -233,9 +235,11 @@ function Navbar() {
               Logout
             </button>
             <button
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200 lg:hidden"
+              type="button"
+              className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200 lg:hidden"
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-label="Toggle menu"
+              aria-expanded={menuOpen}
             >
               <span className="text-lg">{menuOpen ? "✕" : "☰"}</span>
             </button>
