@@ -86,7 +86,7 @@ export function DonutChart({ segments, size = 140, strokeWidth = 18, title }: Do
         </G>
       </Svg>
 
-      <View style={{ gap: Spacing.two }} importantForAccessibility="no-hide-descendants">
+      <View style={{ gap: Spacing.two, flex: 1, minWidth: 110 }} importantForAccessibility="no-hide-descendants">
         {segments.map((segment) => (
           <View key={segment.label} style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.two }}>
             <View

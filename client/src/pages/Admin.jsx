@@ -19,7 +19,7 @@ import {
   Cell,
 } from "recharts";
 
-const card = "rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm";
+const card = "min-w-0 overflow-hidden rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm";
 const SOURCE_COLORS = ["#0891b2", "#ec4899", "#8b5cf6", "#10b981"];
 
 function Stat({ label, value, hint, tone = "text-slate-900 dark:text-slate-100" }) {
@@ -206,11 +206,11 @@ function Admin() {
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   System-wide breakdown across Manual, Email Ingestion, Browser Extension, and Discovery.
                 </p>
-                <div className="mt-4 h-60 text-slate-500 dark:text-slate-400">
+                <div className="mt-4 h-56 w-full min-w-0 text-slate-500 dark:text-slate-400 sm:h-60">
                   {sourceDist.every((d) => !d.count) ? (
                     <div className="flex h-full items-center justify-center text-sm text-slate-400">No jobs recorded yet</div>
                   ) : (
-                    <ResponsiveContainer width="100%" height={230}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                       <BarChart data={sourceDist} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.15} />
                         <XAxis dataKey="label" tick={{ fontSize: 11, fill: "currentColor" }} tickLine={false} />
@@ -232,11 +232,11 @@ function Admin() {
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   Daily new candidate registrations (role = user).
                 </p>
-                <div className="mt-4 h-60 text-slate-500 dark:text-slate-400">
+                <div className="mt-4 h-56 w-full min-w-0 text-slate-500 dark:text-slate-400 sm:h-60">
                   {regTrends.length === 0 ? (
                     <div className="flex h-full items-center justify-center text-sm text-slate-400">No registration trend data</div>
                   ) : (
-                    <ResponsiveContainer width="100%" height={230}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                       <AreaChart data={regTrends} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.15} />
                         <XAxis dataKey="label" tick={{ fontSize: 11, fill: "currentColor" }} tickLine={false} />
@@ -288,8 +288,8 @@ function Admin() {
                           {j.company} · {j.sourceType}
                         </p>
                       </div>
-                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${j.visibility === "GLOBAL" ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300"}`}>
-                        {j.visibility}
+                      <span className="shrink-0 text-[11px] text-slate-400">
+                        {fmtDateTime(j.createdAt)}
                       </span>
                     </li>
                   ))}

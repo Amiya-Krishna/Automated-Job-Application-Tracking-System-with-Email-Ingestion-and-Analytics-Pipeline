@@ -263,7 +263,7 @@ function Dashboard() {
 
             {/* Charts + Upcoming Follow-ups */}
             <div className="grid gap-6 lg:grid-cols-12">
-              <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-4">
+              <div className="min-w-0 overflow-hidden rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-4">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Application Pipeline</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {summary.pipeline?.total || 0} tracked applications
@@ -273,8 +273,8 @@ function Dashboard() {
                     Start tracking a job to visualize your application pipeline.
                   </p>
                 ) : (
-                  <div className="mt-3 h-52">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="mt-3 h-52 w-full min-w-0">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                       <PieChart>
                         <Pie data={pipelineChartData} dataKey="value" nameKey="name" innerRadius={42} outerRadius={72} paddingAngle={3}>
                           {pipelineChartData.map((_, i) => (
@@ -288,11 +288,11 @@ function Dashboard() {
                 )}
               </div>
 
-              <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-4">
+              <div className="min-w-0 overflow-hidden rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-4">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Your Job Access Breakdown</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Global admin jobs vs your private inputs</p>
-                <div className="mt-3 h-52">
-                  <ResponsiveContainer width="100%" height="100%">
+                <div className="mt-3 h-52 w-full min-w-0">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                     <BarChart data={sourceChartData}>
                       <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
                       <XAxis dataKey="name" tick={{ fontSize: 11 }} />

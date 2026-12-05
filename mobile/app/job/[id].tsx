@@ -184,10 +184,10 @@ export default function JobDetailScreen() {
             ) : null}
           </ThemedView>
 
-          {(job.visibility || job.remote_type || levelText || typeText || sourceName || postedDate) ? (
+          {((!isAdmin && job.visibility) || job.remote_type || levelText || typeText || sourceName || postedDate) ? (
             <ThemedText type="small" themeColor="textSecondary">
               {[
-                job.visibility ? (job.visibility === 'GLOBAL' ? 'Global Job' : 'Personal Job') : null,
+                !isAdmin && job.visibility ? (job.visibility === 'GLOBAL' ? 'Global Job' : 'Personal Job') : null,
                 job.remote_type,
                 levelText,
                 typeText,

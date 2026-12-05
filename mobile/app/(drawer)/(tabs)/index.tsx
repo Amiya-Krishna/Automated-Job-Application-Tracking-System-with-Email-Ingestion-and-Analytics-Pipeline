@@ -252,6 +252,13 @@ function UserHomeView() {
               onPress={() => router.push('/resumes')}
             />
             <QuickActionCard
+              label="Analytics"
+              hint="Rates & funnel"
+              icon="◒"
+              tone="blue"
+              onPress={() => router.navigate('/analytics')}
+            />
+            <QuickActionCard
               label="Gmail Sync"
               hint="Scan job emails"
               icon="◇"

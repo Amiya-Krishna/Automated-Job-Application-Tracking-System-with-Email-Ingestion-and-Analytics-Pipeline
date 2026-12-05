@@ -20,16 +20,16 @@ export function StatCard({ label, value }: StatCardProps) {
       <View style={[styles.dot, { backgroundColor: soft }]}>
         <View style={[styles.dotInner, { backgroundColor: accent }]} />
       </View>
-      <ThemedText type="display" style={[styles.value, { color: accent }]} importantForAccessibility="no">{value}</ThemedText>
-      <ThemedText type="small" themeColor="textSecondary" importantForAccessibility="no">{label}</ThemedText>
+      <ThemedText type="display" style={[styles.value, { color: accent }]} numberOfLines={1} adjustsFontSizeToFit importantForAccessibility="no">{value}</ThemedText>
+      <ThemedText type="small" themeColor="textSecondary" numberOfLines={2} importantForAccessibility="no">{label}</ThemedText>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    flexBasis: '47%', flexGrow: 1, borderRadius: 22, padding: 17, gap: 5,
-    borderWidth: StyleSheet.hairlineWidth, minHeight: 132,
+    flexBasis: '46%', flexGrow: 1, minWidth: 124, borderRadius: 22, padding: 15, gap: 5,
+    borderWidth: StyleSheet.hairlineWidth, minHeight: 124,
     ...Platform.select({ ios: { shadowColor:'#101828', shadowOffset:{width:0,height:8}, shadowOpacity:0.07, shadowRadius:18 }, android:{ elevation:3 }, default:{} }),
   },
   dot: { width: 30, height: 30, borderRadius: 10, alignItems:'center', justifyContent:'center', marginBottom: 4 },

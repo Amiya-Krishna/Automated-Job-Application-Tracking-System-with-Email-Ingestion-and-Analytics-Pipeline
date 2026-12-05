@@ -13,10 +13,9 @@ import { ScreenHeader } from '@/components/screen-header';
 import { SearchBar } from '@/components/search-bar';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Layout, Radius, Spacing } from '@/constants/theme';
+import { Layout, Spacing } from '@/constants/theme';
 import { useAdminJobMutations, useAdminJobs } from '@/hooks/use-admin';
 import { useAuth } from '@/hooks/use-auth';
-import { useTheme } from '@/hooks/use-theme';
 import type { AdminJobItem } from '@/services/admin';
 import { ApiError } from '@/types/api';
 
@@ -36,7 +35,6 @@ const SOURCE_FILTERS = [
 
 export default function AdminJobsScreen() {
   const { isAdmin, can } = useAuth();
-  const theme = useTheme();
   const [search, setSearch] = useState('');
   const [visibility, setVisibility] = useState<string>('ALL');
   const [sourceType, setSourceType] = useState<string>('ALL');
@@ -98,7 +96,7 @@ export default function AdminJobsScreen() {
             options={VISIBILITY_FILTERS}
             value={visibility}
             onChange={setVisibility}
-            label="Visibility filter"
+            label="Catalog scope filter"
           />
           <FilterChips
             options={SOURCE_FILTERS}
@@ -125,60 +123,48 @@ export default function AdminJobsScreen() {
             contentContainerStyle={styles.listContent}
             refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} />}
             ItemSeparatorComponent={() => <View style={{ height: Spacing.two }} />}
-            renderItem={({ item }) => {
-              const isGlobal = item.visibility === 'GLOBAL';
-              return (
-                <Card style={styles.card}>
-                  <Pressable onPress={() => router.push({ pathname: '/job/[id]', params: { id: String(item.id) } })}>
-                    <View style={styles.cardTop}>
-                      <View style={{ flex: 1 }}>
-                        <ThemedText type="headline" numberOfLines={2}>
-                          {item.title}
-                        </ThemedText>
-                        <ThemedText type="small" themeColor="textSecondary">
-                          {item.companyName || item.company}
-                          {item.location ? ` · ${item.location}` : ''}
-                        </ThemedText>
-                      </View>
-                      <View
-                        style={[
-                          styles.badge,
-                          { backgroundColor: isGlobal ? theme.backgroundSelected : theme.accentSoft },
-                        ]}>
-                        <ThemedText type="caption" style={{ color: isGlobal ? theme.tint : theme.accent }}>
-                          {item.visibility}
-                        </ThemedText>
-                      </View>
-                    </View>
-                    <View style={styles.metaRow}>
-                      <ThemedText type="caption" themeColor="textSecondary">
-                        {item.sourceName || item.sourceType || 'system'} · {item.createdByRole}
+            renderItem={({ item }) => (
+              <Card style={styles.card}>
+                <Pressable onPress={() => router.push({ pathname: '/job/[id]', params: { id: String(item.id) } })}>
+                  <View style={styles.cardTop}>
+                    <View style={{ flex: 1 }}>
+                      <ThemedText type="headline" numberOfLines={2}>
+                        {item.title}
                       </ThemedText>
-                      {item.salaryText || item.salary_text ? (
-                        <ThemedText type="caption" themeColor="tint">
-                          {item.salaryText || item.salary_text}
-                        </ThemedText>
-                      ) : null}
+                      <ThemedText type="small" themeColor="textSecondary">
+                        {item.companyName || item.company}
+                        {item.location ? ` · ${item.location}` : ''}
+                      </ThemedText>
                     </View>
-                  </Pressable>
-                  <View style={styles.actions}>
-                    <Button
-                      label="View"
-                      size="sm"
-                      variant="secondary"
-                      onPress={() => router.push({ pathname: '/job/[id]', params: { id: String(item.id) } })}
-                    />
-                    <Button
-                      label="Remove"
-                      size="sm"
-                      variant="danger"
-                      loading={remove.isPending}
-                      onPress={() => confirmDelete(item)}
-                    />
                   </View>
-                </Card>
-              );
-            }}
+                  <View style={styles.metaRow}>
+                    <ThemedText type="caption" themeColor="textSecondary">
+                      {item.sourceName || item.sourceType || 'system'} · {item.createdByRole}
+                    </ThemedText>
+                    {item.salaryText || item.salary_text ? (
+                      <ThemedText type="caption" themeColor="tint">
+                        {item.salaryText || item.salary_text}
+                      </ThemedText>
+                    ) : null}
+                  </View>
+                </Pressable>
+                <View style={styles.actions}>
+                  <Button
+                    label="View"
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => router.push({ pathname: '/job/[id]', params: { id: String(item.id) } })}
+                  />
+                  <Button
+                    label="Remove"
+                    size="sm"
+                    variant="danger"
+                    loading={remove.isPending}
+                    onPress={() => confirmDelete(item)}
+                  />
+                </View>
+              </Card>
+            )}
             ListEmptyComponent={
               <EmptyState
                 title="No jobs match these filters"
@@ -202,7 +188,6 @@ const styles = StyleSheet.create({
   listContent: { flexGrow: 1, paddingHorizontal: Layout.gutter, paddingBottom: Spacing.five },
   card: { gap: Spacing.two },
   cardTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: Spacing.two },
-  badge: { borderRadius: Radius.pill, paddingHorizontal: 10, paddingVertical: 4 },
   metaRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: Spacing.one },
   actions: { flexDirection: 'row', gap: Spacing.two, marginTop: Spacing.one },
 });

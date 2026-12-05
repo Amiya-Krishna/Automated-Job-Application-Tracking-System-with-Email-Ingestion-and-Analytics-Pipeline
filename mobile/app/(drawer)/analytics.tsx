@@ -1,9 +1,10 @@
 import { Redirect, router } from 'expo-router';
 import { useState } from 'react';
-import { useAuth } from '@/hooks/use-auth';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { BarChart } from '@/components/charts/bar-chart';
+import { DonutChart } from '@/components/charts/donut-chart';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
 import { LoadingState } from '@/components/loading-state';
@@ -14,40 +15,21 @@ import { STATUS_COLORS } from '@/components/status-badge';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useAuth } from '@/hooks/use-auth';
 import { useAnalyticsSummary, useFunnel } from '@/hooks/use-analytics';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import type { FunnelData } from '@/types/analytics';
 import { formatPercent } from '@/utils/format';
 
-// Matches client/src/pages/Analytics.jsx's <select> exactly (7/30/90) —
-// GET /api/analytics genuinely supports any integer via ?range=, but
-// there's no "all time" semantic to request (the SQL always filters
-// `application_date >= current_date - $2::int`, so "all time" would mean
-// picking an arbitrarily large number, not a real distinct backend mode)
-// — sticking to the three options the web app already established.
 const RANGE_OPTIONS = [7, 30, 90] as const;
 
-// GET /api/analytics/funnel has no `range` query param at all (verified
-// by reading analyticsRoutes.js — the funnel handler never reads
-// req.query, and analyticsService.js's WINDOW_SQL, which does take a
-// range, is only used by the summary handlers). The period selector
-// below therefore only re-queries useAnalyticsSummary, not useFunnel —
-// wiring it to both would silently do nothing for the funnel half.
-const FUNNEL_STAGES: { key: keyof FunnelData; label: string }[] = [
-  { key: 'matched', label: 'Matched to you (70%+)' },
-  { key: 'applied', label: 'Applied' },
-  { key: 'interview', label: 'Interviews' },
-  { key: 'offer', label: 'Offers' },
+const FUNNEL_STAGES: { key: keyof FunnelData; label: string; shortLabel: string }[] = [
+  { key: 'matched', label: 'Matched to you (70%+)', shortLabel: 'Matched' },
+  { key: 'applied', label: 'Applied', shortLabel: 'Applied' },
+  { key: 'interview', label: 'Interviews', shortLabel: 'Interview' },
+  { key: 'offer', label: 'Offers', shortLabel: 'Offer' },
 ];
-
-// No trend/time-series section: neither analyticsRoutes.js nor
-// analyticsService.js exposes a per-day, per-user breakdown — the only
-// day-bucketed table (`analytics_daily`, behind the legacy
-// GET /analytics/summary) is a genuinely system-wide rollup with no user
-// dimension (see that route's own comment), not something that can be
-// scoped to "this user's trend" without misrepresenting whose activity
-// it shows. Per the Step 8 brief, omitting is correct here, not a gap.
 
 function ConversionBar({ label, pct, tint, border }: { label: string; pct: string | number | null; tint: string; border: string }) {
   const value = typeof pct === 'number' ? pct : pct !== null ? parseFloat(pct) : null;
@@ -56,7 +38,7 @@ function ConversionBar({ label, pct, tint, border }: { label: string; pct: strin
   return (
     <ThemedView style={styles.conversionRow}>
       <ThemedView style={styles.conversionLabelRow}>
-        <ThemedText type="small" themeColor="textSecondary">
+        <ThemedText type="small" themeColor="textSecondary" style={styles.flexLabel}>
           {label}
         </ThemedText>
         <ThemedText type="smallBold">{formatPercent(pct)}</ThemedText>
@@ -78,6 +60,8 @@ function AnalyticsScreenContent() {
   const theme = useTheme();
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';
+  const { width: windowWidth } = useWindowDimensions();
+  const isNarrow = windowWidth < 360;
   const [rangeDays, setRangeDays] = useState<number>(30);
 
   const summary = useAnalyticsSummary(rangeDays);
@@ -89,26 +73,24 @@ function AnalyticsScreenContent() {
   const isRefetching = summary.isRefetching || funnel.isRefetching;
 
   const refetchAll = () => {
-    summary.refetch();
-    funnel.refetch();
+    void summary.refetch();
+    void funnel.refetch();
   };
 
   const counts = summary.data?.counts;
-  // See app/(tabs)/index.tsx's Home screen — identical derivation and
-  // reasoning: GET /api/analytics never returns a "rejected" field
-  // directly, but its own `responses` count is defined server-side as
-  // interview + offer + rejected combined (a tracked job's status is a
-  // single current value, so these three FILTER clauses partition the
-  // exact same set) — so subtracting the other two out is exact
-  // arithmetic on real numbers already returned by the backend, not an
-  // inferred or fabricated statistic.
-  const rejected = counts ? counts.responses - counts.interviews - counts.offers : null;
-
+  const rejected = counts ? Math.max(0, counts.responses - counts.interviews - counts.offers) : null;
   const funnelMax = funnel.data?.matched ?? 0;
 
   const interviewColor = (isDark ? STATUS_COLORS.Interview.dark : STATUS_COLORS.Interview.light)[1];
   const offerColor = (isDark ? STATUS_COLORS.Offer.dark : STATUS_COLORS.Offer.light)[1];
   const rejectedColor = (isDark ? STATUS_COLORS.Rejected.dark : STATUS_COLORS.Rejected.light)[1];
+
+  const funnelChartData = funnel.data
+    ? FUNNEL_STAGES.map((stage) => ({
+        label: stage.shortLabel,
+        value: Number(funnel.data?.[stage.key]) || 0,
+      }))
+    : [];
 
   return (
     <ThemedView style={styles.container}>
@@ -172,7 +154,7 @@ function AnalyticsScreenContent() {
               ) : summary.isLoading ? (
                 <LoadingState label="Loading summary…" />
               ) : summary.isError ? (
-                <ErrorState error={summary.error} onRetry={() => summary.refetch()} />
+                <ErrorState error={summary.error} onRetry={() => void summary.refetch()} />
               ) : null}
             </ThemedView>
 
@@ -209,35 +191,16 @@ function AnalyticsScreenContent() {
                   <ThemedText type="small" themeColor="textSecondary" style={styles.outcomeCaption}>
                     Of {counts.responses} application{counts.responses === 1 ? '' : 's'} with an outcome
                   </ThemedText>
-                  <View style={styles.segmentedBar}>
-                    {counts.interviews > 0 ? (
-                      <View style={{ flex: counts.interviews, backgroundColor: interviewColor }} />
-                    ) : null}
-                    {counts.offers > 0 ? (
-                      <View style={{ flex: counts.offers, backgroundColor: offerColor }} />
-                    ) : null}
-                    {rejected > 0 ? <View style={{ flex: rejected, backgroundColor: rejectedColor }} /> : null}
-                  </View>
-                  <ThemedView style={styles.legendRow}>
-                    <ThemedView style={styles.legendItem}>
-                      <View style={[styles.legendDot, { backgroundColor: interviewColor }]} />
-                      <ThemedText type="small" themeColor="textSecondary">
-                        Interview {counts.interviews}
-                      </ThemedText>
-                    </ThemedView>
-                    <ThemedView style={styles.legendItem}>
-                      <View style={[styles.legendDot, { backgroundColor: offerColor }]} />
-                      <ThemedText type="small" themeColor="textSecondary">
-                        Offer {counts.offers}
-                      </ThemedText>
-                    </ThemedView>
-                    <ThemedView style={styles.legendItem}>
-                      <View style={[styles.legendDot, { backgroundColor: rejectedColor }]} />
-                      <ThemedText type="small" themeColor="textSecondary">
-                        Rejected {rejected}
-                      </ThemedText>
-                    </ThemedView>
-                  </ThemedView>
+                  <DonutChart
+                    size={isNarrow ? 112 : 132}
+                    strokeWidth={isNarrow ? 14 : 18}
+                    title="Application outcomes"
+                    segments={[
+                      { label: 'Interview', value: counts.interviews, color: interviewColor },
+                      { label: 'Offer', value: counts.offers, color: offerColor },
+                      { label: 'Rejected', value: rejected, color: rejectedColor },
+                    ]}
+                  />
                 </ThemedView>
               </ThemedView>
             ) : null}
@@ -246,13 +209,18 @@ function AnalyticsScreenContent() {
               <SectionHeader title="Funnel" />
               {funnel.data ? (
                 <ThemedView type="backgroundElement" style={styles.card}>
+                  <BarChart
+                    data={funnelChartData}
+                    height={isNarrow ? 148 : 168}
+                    title="Application funnel stages"
+                  />
                   {FUNNEL_STAGES.map((stage) => {
                     const value = funnel.data![stage.key];
                     const widthPct = funnelMax > 0 ? Math.max(value > 0 ? 4 : 0, (value / funnelMax) * 100) : 0;
                     return (
                       <ThemedView key={stage.key} style={styles.funnelRow}>
                         <ThemedView style={styles.conversionLabelRow}>
-                          <ThemedText type="small" themeColor="textSecondary">
+                          <ThemedText type="small" themeColor="textSecondary" style={styles.flexLabel}>
                             {stage.label}
                           </ThemedText>
                           <ThemedText type="smallBold">{value}</ThemedText>
@@ -267,7 +235,7 @@ function AnalyticsScreenContent() {
               ) : funnel.isLoading ? (
                 <LoadingState label="Loading funnel…" />
               ) : funnel.isError ? (
-                <ErrorState error={funnel.error} onRetry={() => funnel.refetch()} />
+                <ErrorState error={funnel.error} onRetry={() => void funnel.refetch()} />
               ) : null}
             </ThemedView>
           </ScrollView>
@@ -285,11 +253,6 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: Spacing.three,
   },
-  title: {
-    fontSize: 28,
-    lineHeight: 34,
-    paddingHorizontal: Spacing.four,
-  },
   scrollContent: {
     paddingHorizontal: Spacing.four,
     paddingBottom: Spacing.six,
@@ -297,6 +260,7 @@ const styles = StyleSheet.create({
   },
   rangeRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: Spacing.two,
     backgroundColor: 'transparent',
   },
@@ -305,7 +269,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.half,
-    minHeight: 36,
+    minHeight: 40,
     justifyContent: 'center',
   },
   rangeChipTextSelected: {
@@ -325,6 +289,7 @@ const styles = StyleSheet.create({
     borderRadius: Spacing.three,
     padding: Spacing.three,
     gap: Spacing.three,
+    overflow: 'hidden',
   },
   conversionRow: {
     gap: Spacing.half,
@@ -334,7 +299,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: Spacing.two,
     backgroundColor: 'transparent',
+  },
+  flexLabel: {
+    flex: 1,
+    flexShrink: 1,
   },
   track: {
     height: 8,
@@ -347,29 +317,6 @@ const styles = StyleSheet.create({
   },
   outcomeCaption: {
     marginBottom: Spacing.half,
-  },
-  segmentedBar: {
-    flexDirection: 'row',
-    height: 14,
-    borderRadius: 999,
-    overflow: 'hidden',
-  },
-  legendRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.three,
-    backgroundColor: 'transparent',
-  },
-  legendItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.half,
-    backgroundColor: 'transparent',
-  },
-  legendDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
   },
   funnelRow: {
     gap: Spacing.half,
