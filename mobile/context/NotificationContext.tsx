@@ -57,18 +57,13 @@ function fromEvent(event: NotificationEvent): Omit<AppNotification, 'id' | 'crea
         target: { pathname: '/application/[id]', params: { id: String(event.trackedJobId) } },
       };
     case 'application_status_changed': {
-      const kind: NotificationKind = event.status === 'Interview' ? 'interview' : 'application';
+      const isInterview = event.status === 'Interview' || event.status === 'Interview Scheduled';
+      const isOffer = event.status === 'Offer' || event.status === 'Offer Received';
+      const kind: NotificationKind = isInterview ? 'interview' : 'application';
       const bodySuffix = event.interviewDate ? ` on ${event.interviewDate}` : '';
       return {
         kind,
-        title:
-          event.status === 'Interview'
-            ? 'Interview scheduled'
-            : event.status === 'Offer'
-              ? 'Offer received 🎉'
-              : event.status === 'Rejected'
-                ? 'Application update'
-                : 'Status updated',
+        title: isInterview ? 'Interview scheduled' : isOffer ? 'Offer received 🎉' : event.status === 'Rejected' ? 'Application update' : 'Status updated',
         body: `${event.role} at ${event.company} is now marked "${event.status}"${bodySuffix}.`,
         target: { pathname: '/application/[id]', params: { id: String(event.trackedJobId) } },
       };

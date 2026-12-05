@@ -18,6 +18,7 @@ export default function AccountLayout() {
     <ThemedStack>
       <Stack.Screen name="edit" options={{ title: 'Edit Profile' }} />
       <Stack.Screen name="settings" options={{ title: 'Settings' }} />
+      <Stack.Screen name="change-password" options={{ title: 'Change Password' }} />
       <Stack.Screen name="gmail" options={{ title: 'Gmail Integration' }} />
     </ThemedStack>
   );

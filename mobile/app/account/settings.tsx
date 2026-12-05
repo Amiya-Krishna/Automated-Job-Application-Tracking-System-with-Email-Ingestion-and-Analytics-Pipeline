@@ -12,6 +12,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { Spacing } from '@/constants/theme';
+import { useAdminProfile } from '@/hooks/use-admin';
 import { useAuth } from '@/hooks/use-auth';
 import { useGmailStatus } from '@/hooks/use-gmail-status';
 import { useNotificationPreferences } from '@/hooks/use-notification-preferences';
@@ -38,8 +39,9 @@ import { DELETE_CONFIRM_WORD, isDeleteConfirmed } from '@/utils/account-deletion
  */
 export default function SettingsScreen() {
   const theme = useTheme();
-  const { logout, deleteAccount } = useAuth();
+  const { user, isAdmin, logout, logoutEverywhere, deleteAccount } = useAuth();
   const profile = useProfile();
+  const adminProfile = useAdminProfile();
   const gmail = useGmailStatus();
   const { preferences, update, error: prefError } = useNotificationPreferences();
   const [testMessage, setTestMessage] = useState<string | null>(null);
@@ -74,15 +76,18 @@ export default function SettingsScreen() {
     }
   };
 
-  if (profile.isLoading) {
+  const activeProfile = isAdmin ? adminProfile : profile;
+  if (activeProfile.isLoading) {
     return <LoadingState label="Loading settings…" />;
   }
-  if (profile.isError) {
-    return <ErrorState error={profile.error} onRetry={profile.refetch} />;
+  if (activeProfile.isError) {
+    return <ErrorState error={activeProfile.error} onRetry={activeProfile.refetch} />;
   }
 
-  const displayName = profile.data?.full_name || 'Your account';
-  const displayEmail = profile.data?.email || null;
+  const displayName = isAdmin
+    ? adminProfile.data?.name || user?.name || 'Administrator'
+    : profile.data?.full_name || user?.name || 'Your account';
+  const displayEmail = isAdmin ? adminProfile.data?.email || user?.email || null : profile.data?.email || user?.email || null;
   const gmailConnected = Boolean(gmail.data?.connected);
 
   return (
@@ -96,13 +101,32 @@ export default function SettingsScreen() {
               {displayEmail}
             </ThemedText>
           ) : null}
+          {isAdmin ? (
+            <ThemedText type="caption" themeColor="tint">
+              Administrator role
+            </ThemedText>
+          ) : null}
         </Card>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push('/account/change-password')}
+          style={[styles.row, { borderColor: theme.border }]}>
+          <ThemedView style={styles.rowText}>
+            <ThemedText type="default">Change Password</ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">
+              Update credentials without signing out
+            </ThemedText>
+          </ThemedView>
+          <ThemedText type="small" themeColor="textSecondary">
+            ›
+          </ThemedText>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           onPress={() => router.push('/account/gmail')}
           style={[styles.row, { borderColor: theme.border }]}>
           <ThemedView style={styles.rowText}>
-            <ThemedText type="default">Gmail Integration</ThemedText>
+            <ThemedText type="default">{isAdmin ? 'Gmail Global Import' : 'Gmail Integration'}</ThemedText>
             <ThemedText type="small" themeColor={gmailConnected ? 'tint' : 'textSecondary'}>
               {gmailConnected ? 'Connected' : 'Not connected'}
             </ThemedText>
@@ -199,6 +223,15 @@ export default function SettingsScreen() {
         style={[styles.logoutButton, { borderColor: theme.border }]}>
         <ThemedText type="smallBold" themeColor="danger">
           Log out
+        </ThemedText>
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => void logoutEverywhere()}
+        style={[styles.logoutButton, { borderColor: theme.border }]}>
+        <ThemedText type="smallBold" themeColor="danger">
+          Sign out from all devices
         </ThemedText>
       </Pressable>
 

@@ -1,11 +1,12 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
 import * as authService from '@/services/auth';
+import { getCapabilities } from '@/services/capabilities';
 import { logger } from '@/services/logger';
 import { setMonitoringUser } from '@/services/monitoring';
-import { purgeSavedJobsForUser, setSavedJobsUser } from '@/services/savedJobs';
 import { clearQueryCache, restoreQueryCache, startQueryPersistence, stopQueryPersistence } from '@/services/queryPersistence';
 import { unregisterPushDevice, forgetLocalPushToken, registerForPushIfPermitted, watchPushTokenChanges } from '@/services/push';
 import { ensureFreshAccessToken } from '@/services/session';
@@ -13,6 +14,7 @@ import { onUnauthorized, type UnauthorizedReason } from '@/services/sessionEvent
 import { clearSession, getCachedUser, getRefreshToken, getToken, hydrateSession, setCachedUser, setSession } from '@/services/tokenStore';
 import { ACCOUNT_BLOCKED_MESSAGE, ACCOUNT_DELETED_MESSAGE, ApiError } from '@/types/api';
 import type { AuthUser, LoginRequest, RegisterRequest } from '@/types/auth';
+import { buildFallbackCapabilities, type Capabilities, type CapabilityFeatures } from '@/types/capabilities';
 
 type AuthStatus = 'hydrating' | 'authenticated' | 'unauthenticated';
 
@@ -20,6 +22,9 @@ export interface AuthContextValue {
   status: AuthStatus;
   /** True only when the server-verified role of the signed-in account is 'admin'. UI convenience; every admin API re-checks on the server. */
   isAdmin: boolean;
+  /** Backend capability contract for the signed-in role (falls back safely on transient network failures). */
+  capabilities: Capabilities;
+  can: (feature: keyof CapabilityFeatures) => boolean;
   /** Signed-in user. Restored from the device on cold start (works offline), then confirmed via GET /auth/me. */
   user: AuthUser | null;
   /** Set when the session was ended by the server (expired/revoked); the login screen can explain it. */
@@ -28,6 +33,8 @@ export interface AuthContextValue {
   login: (credentials: LoginRequest) => Promise<void>;
   register: (payload: RegisterRequest) => Promise<{ message: string }>;
   logout: () => Promise<void>;
+  logoutEverywhere: () => Promise<number>;
+  changePassword: (input: { currentPassword: string; newPassword: string }) => Promise<string>;
   /** Permanently deletes the account (server-side), wipes local data and signs out with a confirmation notice. */
   deleteAccount: (password: string) => Promise<void>;
 }
@@ -40,9 +47,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<AuthStatus>('hydrating');
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [capabilities, setCapabilities] = useState<Capabilities>(() => buildFallbackCapabilities(null));
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const lastValidatedRef = useRef(0);
   const endingRef = useRef(false);
+  const activeUserIdRef = useRef<number | null>(null);
+
+  const syncCapabilities = useCallback(async (expectedRole?: string | null, expectedUserId?: number | null) => {
+    setCapabilities(buildFallbackCapabilities(expectedRole));
+    try {
+      const serverCaps = await getCapabilities();
+      if (expectedUserId == null || activeUserIdRef.current === expectedUserId) {
+        setCapabilities(serverCaps);
+      }
+    } catch {
+      // Transient failures keep safe role-based fallback capabilities instead of hiding features.
+    }
+  }, []);
 
   /** Wipes everything that belongs to the signed-in user. */
   const wipeLocalUserData = useCallback(async () => {
@@ -50,21 +71,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryClient.clear();
     await clearQueryCache();
     await forgetLocalPushToken();
-    await setSavedJobsUser(null);
+    await AsyncStorage.removeItem('@tracktrail/saved_jobs').catch(() => {});
     setMonitoringUser(null);
   }, [queryClient]);
 
   const beginAuthenticated = useCallback(
     (u: AuthUser | null) => {
+      activeUserIdRef.current = u?.id ?? null;
       setUser(u);
+      setCapabilities(buildFallbackCapabilities(u?.role));
       setStatus('authenticated');
       if (u) {
         setMonitoringUser(u.id);
-        void setSavedJobsUser(u.id);
         startQueryPersistence(queryClient, u.id);
+        void syncCapabilities(u.role, u.id);
       }
     },
-    [queryClient],
+    [queryClient, syncCapabilities],
   );
 
   /** Ends the local session after the server said it is over. Idempotent while a wipe is running. */
@@ -72,7 +95,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (reason?: UnauthorizedReason) => {
       if (endingRef.current) return;
       endingRef.current = true;
+      activeUserIdRef.current = null;
       setUser(null);
+      setCapabilities(buildFallbackCapabilities(null));
       setStatus('unauthenticated');
       setSessionNotice(reason === 'blocked' ? ACCOUNT_BLOCKED_MESSAGE : 'Your session has expired. Please sign in again.');
       void wipeLocalUserData().finally(() => {
@@ -91,9 +116,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lastValidatedRef.current = Date.now();
       // Keep the server-verified role: dropping it here used to hide admin UI after every restart.
       const next = { id: me.id, name: me.name, email: me.email, role: me.role === 'admin' ? ('admin' as const) : ('user' as const) };
+      activeUserIdRef.current = next.id;
       setUser(next);
       void setCachedUser(next);
       setMonitoringUser(me.id);
+      void syncCapabilities(next.role, next.id);
     } catch (err) {
       // services/api.ts already cleared the tokens; make sure the UI follows even if the event was missed.
       if (err instanceof ApiError && err.apiCode === 'account_blocked') {
@@ -180,29 +207,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       new Promise((r) => setTimeout(r, 4000)),
     ]);
     await clearSession();
+    activeUserIdRef.current = null;
     setUser(null);
+    setCapabilities(buildFallbackCapabilities(null));
     setStatus('unauthenticated');
     setSessionNotice(null);
     await wipeLocalUserData();
   }, [wipeLocalUserData]);
 
+  const logoutEverywhere = useCallback(async () => {
+    await unregisterPushDevice().catch(() => {});
+    const res = await authService.logoutAll();
+    await clearSession();
+    activeUserIdRef.current = null;
+    setUser(null);
+    setCapabilities(buildFallbackCapabilities(null));
+    setStatus('unauthenticated');
+    setSessionNotice('Signed out from all devices.');
+    await wipeLocalUserData();
+    return res.revoked;
+  }, [wipeLocalUserData]);
+
+  const changePassword = useCallback(
+    async (input: { currentPassword: string; newPassword: string }) => {
+      const res = await authService.changePassword(input);
+      const nextToken = res.accessToken ?? res.token;
+      if (nextToken) {
+        await setSession({ accessToken: nextToken, refreshToken: getRefreshToken() });
+      }
+      return res.message;
+    },
+    [],
+  );
+
   const deleteAccount = useCallback(
     async (password: string) => {
       await authService.deleteAccount(password); // throws on wrong password / last admin / offline
-      const deletedUserId = user?.id ?? getCachedUser()?.id ?? null;
       await clearSession(); // secure-store tokens + cached user
+      activeUserIdRef.current = null;
       setSessionNotice(ACCOUNT_DELETED_MESSAGE); // the login screen confirms the deletion
       setUser(null);
+      setCapabilities(buildFallbackCapabilities(null));
       setStatus('unauthenticated');
-      await wipeLocalUserData(); // query cache (memory + persisted), push token, saved jobs, monitoring user
-      if (deletedUserId != null) await purgeSavedJobsForUser(deletedUserId);
+      await wipeLocalUserData(); // query cache (memory + persisted), push token, monitoring user
     },
-    [wipeLocalUserData, user?.id],
+    [wipeLocalUserData],
+  );
+
+  const can = useCallback(
+    (feature: keyof CapabilityFeatures) => Boolean(capabilities.features[feature]),
+    [capabilities],
   );
 
   const value = useMemo<AuthContextValue>(
-    () => ({ status, isAdmin: user?.role === 'admin', user, sessionNotice, clearSessionNotice: () => setSessionNotice(null), login, register, logout, deleteAccount }),
-    [status, user, sessionNotice, login, register, logout, deleteAccount],
+    () => ({
+      status,
+      isAdmin: (user?.role ?? capabilities.role) === 'admin',
+      capabilities,
+      can,
+      user,
+      sessionNotice,
+      clearSessionNotice: () => setSessionNotice(null),
+      login,
+      register,
+      logout,
+      logoutEverywhere,
+      changePassword,
+      deleteAccount,
+    }),
+    [status, capabilities, can, user, sessionNotice, login, register, logout, logoutEverywhere, changePassword, deleteAccount],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

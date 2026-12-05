@@ -9,23 +9,18 @@ import { NotificationItem } from '@/components/notification-item';
 import { ScreenHeader } from '@/components/screen-header';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
+import { useAuth } from '@/hooks/use-auth';
 import { useNotifications } from '@/hooks/use-notifications';
 import type { AppNotification } from '@/types/notifications';
 import { resolveNotificationTarget } from '@/utils/deep-links';
 
 export default function NotificationsScreen() {
+  const { user } = useAuth();
   const { notifications, unreadCount, markAsRead, markAllAsRead, remove } = useNotifications();
 
-  // Tap = mark read + go to the relevant screen. A target is just an Expo
-  // Router pathname/params pair (see types/notifications.ts), so this is
-  // the same router the rest of the app already uses — no second
-  // navigation system. An unknown/missing/malformed target, or a route
-  // that no longer resolves (e.g. the application was since deleted),
-  // never crashes the app: it's simply not navigated, and the user is
-  // left on this list, which is always a safe place to be.
   const openNotification = (item: AppNotification) => {
     markAsRead(item.id);
-    const href = resolveNotificationTarget({ target: item.target });
+    const href = resolveNotificationTarget({ target: item.target }, user?.role ?? null);
     if (!href) return;
     try {
       router.push(href as never);

@@ -77,16 +77,58 @@ export function resolveDeepLink(raw: string): LinkResult {
     const v = query.get('versionId');
     return { kind: 'protected', href: v && ID.test(v) ? `/tailor?versionId=${v}` : '/tailor' };
   }
-  const STATIC = ['/', '/jobs', '/applications', '/notifications', '/analytics', '/resumes', '/account/gmail', '/account/settings', '/saved-jobs'];
+  const STATIC = [
+    '/',
+    '/jobs',
+    '/applications',
+    '/reminders',
+    '/notifications',
+    '/analytics',
+    '/resumes',
+    '/resume-insights',
+    '/account/gmail',
+    '/account/settings',
+    '/saved-jobs',
+    '/companies',
+    '/sources',
+    '/admin-jobs',
+    '/admin-users',
+    '/admin/add-job',
+  ];
   if (STATIC.includes(path)) return path === '/' ? { kind: 'public', href: '/' } : { kind: 'protected', href: path };
   return { kind: 'unknown' };
+}
+
+const USER_ONLY_EXACT = new Set([
+  '/resumes',
+  '/tailor',
+  '/resume-insights',
+  '/saved-jobs',
+  '/applications',
+  '/analytics',
+  '/reminders',
+  '/jobs',
+  '/engine-applications',
+]);
+const ADMIN_ONLY_EXACT = new Set(['/admin-jobs', '/admin-users', '/admin/add-job']);
+
+/** Ensures deep links / pending links / notification targets never open removed/role-disallowed screens. */
+export function isHrefAllowedForRole(href: string, role?: 'user' | 'admin' | string | null): boolean {
+  const path = href.split('?')[0];
+  if (role === 'admin') {
+    if (USER_ONLY_EXACT.has(path)) return false;
+    if (path.startsWith('/application/') || path.startsWith('/tailor') || path.startsWith('/resumes')) return false;
+    return true;
+  }
+  if (ADMIN_ONLY_EXACT.has(path) || path.startsWith('/admin/')) return false;
+  return true;
 }
 
 /**
  * Validates a push-notification `data.target` ({ pathname, params }) coming from
  * the server (or a local notification) and turns it into a safe href.
  */
-export function resolveNotificationTarget(data: unknown): string | null {
+export function resolveNotificationTarget(data: unknown, role?: 'user' | 'admin' | string | null): string | null {
   if (!data || typeof data !== 'object') return null;
   const target = (data as { target?: unknown }).target;
   if (!target || typeof target !== 'object') return null;
@@ -95,19 +137,29 @@ export function resolveNotificationTarget(data: unknown): string | null {
   const p = params && typeof params === 'object' ? (params as Record<string, unknown>) : {};
   const str = (k: string) => (typeof p[k] === 'string' || typeof p[k] === 'number' ? String(p[k]) : '');
 
+  let resolved: string | null = null;
   switch (pathname) {
     case '/application/[id]':
-      return ID.test(str('id')) ? `/application/${str('id')}` : '/applications';
+      resolved = ID.test(str('id')) ? `/application/${str('id')}` : '/applications';
+      break;
     case '/job/[id]':
-      return ID.test(str('id')) ? `/job/${str('id')}` : '/jobs';
+      resolved = ID.test(str('id')) ? `/job/${str('id')}` : role === 'admin' ? '/admin-jobs' : '/jobs';
+      break;
     case '/tailor':
-      return ID.test(str('versionId')) ? `/tailor?versionId=${str('versionId')}` : '/tailor';
+      resolved = ID.test(str('versionId')) ? `/tailor?versionId=${str('versionId')}` : '/tailor';
+      break;
     case '/jobs':
     case '/applications':
+    case '/reminders':
     case '/notifications':
     case '/resumes':
-      return pathname;
+    case '/admin-jobs':
+    case '/admin-users':
+      resolved = pathname;
+      break;
     default:
-      return null;
+      resolved = null;
   }
+  if (resolved && role && !isHrefAllowedForRole(resolved, role)) return null;
+  return resolved;
 }

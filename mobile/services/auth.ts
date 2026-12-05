@@ -50,6 +50,22 @@ export async function deleteAccount(password: string): Promise<{ message: string
   return data;
 }
 
+export async function changePassword(input: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ message: string; token?: string; accessToken?: string }> {
+  const { data } = await api.post<{ message: string; token?: string; accessToken?: string }>(
+    '/auth/change-password',
+    input,
+  );
+  return data;
+}
+
+export async function logoutAll(): Promise<{ message: string; revoked: number }> {
+  const { data } = await api.post<{ message: string; revoked: number }>('/auth/logout-all');
+  return data;
+}
+
 export async function forgotPassword(payload: ForgotPasswordRequest): Promise<ForgotPasswordResponse> {
   const { data } = await api.post<ForgotPasswordResponse>('/auth/forgot-password', payload);
   return data;

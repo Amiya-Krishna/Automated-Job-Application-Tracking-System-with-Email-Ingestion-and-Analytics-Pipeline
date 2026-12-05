@@ -9,9 +9,9 @@
  *  - protected links -> if signed out, remembered and opened right after sign-in
  *  - anything else   -> "/" (no unmatched-route screens from stray links)
  */
-import { resolveDeepLink } from '@/utils/deep-links';
+import { isHrefAllowedForRole, resolveDeepLink } from '@/utils/deep-links';
 import { setPendingLink } from '@/services/pendingLink';
-import { getRefreshToken, getToken, hydrateSession } from '@/services/tokenStore';
+import { getCachedUser, getRefreshToken, getToken, hydrateSession } from '@/services/tokenStore';
 
 export async function redirectSystemPath({ path }: { path: string; initial: boolean }): Promise<string> {
   try {
@@ -23,7 +23,11 @@ export async function redirectSystemPath({ path }: { path: string; initial: bool
         return '/account/gmail';
       case 'protected': {
         await hydrateSession();
-        if (getToken() || getRefreshToken()) return result.href;
+        if (getToken() || getRefreshToken()) {
+          const cached = getCachedUser();
+          if (cached?.role && !isHrefAllowedForRole(result.href, cached.role)) return '/';
+          return result.href;
+        }
         setPendingLink(result.href);
         return '/';
       }
