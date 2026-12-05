@@ -171,5 +171,8 @@ test("ingestJob: ownership, scoped dedup and per-owner uniqueness on real SQL", 
   const v1 = await visibleTo(1), v2 = await visibleTo(2);
   assert.ok(v1.includes(String(a.jobId)) && !v2.includes(String(a.jobId)));
   assert.ok(v2.includes(String(b.jobId)) && !v1.includes(String(b.jobId)));
-  assert.ok(v1.includes(String(g.jobId)) && v2.includes(String(g.jobId)));
+  // A global posting may be deduplicated against the earlier admin-created manual row.
+  // Assert visibility of its canonical row, not the duplicate marker row returned by ingestJob.
+  const canonicalGlobalId = g.canonicalJobId || g.jobId;
+  assert.ok(v1.includes(String(canonicalGlobalId)) && v2.includes(String(canonicalGlobalId)));
 });
