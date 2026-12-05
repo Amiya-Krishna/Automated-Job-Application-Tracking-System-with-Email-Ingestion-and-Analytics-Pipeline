@@ -26,8 +26,9 @@ test('notifications and saved jobs are per account, not per device', () => {
   assert.doesNotMatch(ctx, /AsyncStorage\.setItem/);
   assert.match(ctx, /removeItem\(LEGACY_STORAGE_KEY\)/);
   const saved = read('services/savedJobs.ts');
-  assert.match(saved, /\/u\$\{currentUserId\}/);
-  assert.match(read('providers/AuthProvider.tsx'), /setSavedJobsUser\(null\)/);
+  assert.match(saved, /\/bookmarks/);
+  assert.doesNotMatch(saved, /AsyncStorage\.setItem/);
+  assert.match(read('providers/AuthProvider.tsx'), /removeItem\(['"]@tracktrail\/saved_jobs['"]\)/);
 });
 
 test('Sources is reachable by every signed-in account; discovery stays admin-only', () => {
