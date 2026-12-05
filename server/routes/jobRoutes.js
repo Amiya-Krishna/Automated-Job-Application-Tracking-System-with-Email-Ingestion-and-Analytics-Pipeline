@@ -7,6 +7,9 @@ const { normalizeJobUrl } = require("../services/jobUrl");
 const { resolveJobOwnership, isAdminRole, visibleJobsWhere } = require("../services/visibility");
 const { ensureCompany } = require("../services/companyService");
 const { logSystemActivity } = require("../services/systemActivityService");
+const { softDeleteJob, writeDeletionAudit, JobActionError } = require("../services/jobHistoryService");
+
+router.use("/history", auth, require("./jobHistoryRoutes"));
 
 const TRACKED_STATUSES = [
   "Interested",
@@ -90,14 +93,14 @@ async function findExistingTrackedJob(userId, body) {
 
   if (sourceName && externalJobId) {
     const byExternalId = await prisma.trackedJob.findFirst({
-      where: { userId, sourceName, externalJobId },
+      where: { userId, sourceName, externalJobId, deletedAt: null },
     });
     if (byExternalId) return byExternalId;
   }
 
   if (sourceUrl) {
     const byUrl = await prisma.trackedJob.findFirst({
-      where: { userId, sourceUrl },
+      where: { userId, sourceUrl, deletedAt: null },
     });
     if (byUrl) return byUrl;
   }
@@ -106,6 +109,7 @@ async function findExistingTrackedJob(userId, body) {
     const byCompanyRole = await prisma.trackedJob.findFirst({
       where: {
         userId,
+        deletedAt: null,
         company: { equals: company, mode: "insensitive" },
         role: { equals: role, mode: "insensitive" },
       },
@@ -231,6 +235,7 @@ router.post("/", auth, async (req, res) => {
         experienceLevel: cleanOptStr(req.body.experienceLevel, 40),
         jobType: cleanOptStr(req.body.jobType, 40),
         remoteType: cleanOptStr(req.body.remoteType, 20),
+        deletedAt: null,
       },
     });
 
@@ -287,11 +292,14 @@ router.post("/track/:jobId", auth, async (req, res) => {
     });
 
     if (trackedJob) {
-      const prevStatus = trackedJob.status;
+      const prevStatus = trackedJob.deletedAt ? null : trackedJob.status;
       trackedJob = await prisma.trackedJob.update({
         where: { id: trackedJob.id },
         data: {
           status: nextStatus,
+          deletedAt: null,
+          deletedBy: null,
+          deletionReason: null,
           ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
           ...(nextInterviewDate !== undefined ? { interviewDate: nextInterviewDate } : {}),
           ...(nextAppDate && !Number.isNaN(nextAppDate.getTime()) ? { applicationDate: nextAppDate } : {}),
@@ -333,6 +341,7 @@ router.post("/track/:jobId", auth, async (req, res) => {
         engineJobId: BigInt(jobId),
         visibility: "PRIVATE",
         createdByRole: "USER",
+        deletedAt: null,
       },
     });
 
@@ -359,11 +368,11 @@ router.post("/track/:jobId", auth, async (req, res) => {
   }
 });
 
-// GET ALL JOBS (User's own tracked applications)
+// GET ALL JOBS (User's own active tracked applications)
 router.get("/", auth, async (req, res) => {
   try {
     const jobs = await prisma.trackedJob.findMany({
-      where: { userId: req.user.id },
+      where: { userId: req.user.id, deletedAt: null },
       orderBy: { applicationDate: "desc" },
     });
 
@@ -391,7 +400,7 @@ router.get("/:id/history", auth, async (req, res) => {
       return res.status(400).json({ message: "Invalid job id" });
     }
     const existing = await prisma.trackedJob.findFirst({
-      where: { id: trackedId, userId: req.user.id },
+      where: { id: trackedId, userId: req.user.id, deletedAt: null },
       select: { id: true },
     });
     if (!existing) {
@@ -418,7 +427,7 @@ router.put("/:id", auth, async (req, res) => {
     }
 
     const existing = await prisma.trackedJob.findFirst({
-      where: { id: trackedId, userId: req.user.id },
+      where: { id: trackedId, userId: req.user.id, deletedAt: null },
     });
     if (!existing) {
       return res.status(404).json({ message: "Job not found" });
@@ -447,6 +456,7 @@ router.put("/:id", auth, async (req, res) => {
       where: {
         id: trackedId,
         userId: req.user.id,
+        deletedAt: null,
       },
       data,
     });
@@ -480,47 +490,92 @@ router.put("/:id", auth, async (req, res) => {
   }
 });
 
-// DELETE JOB
+// DELETE JOB (RBAC + ownership enforced server-side; soft deletes tracked job & owned private engine job)
 router.delete("/:id", auth, async (req, res) => {
   try {
-    const trackedId = parseInt(req.params.id, 10);
-    const existing = await prisma.trackedJob.findFirst({
-      where: { id: trackedId, userId: req.user.id },
-      select: { id: true, engineJobId: true },
-    });
-    if (!existing) {
-      return res.status(404).json({ message: "Job not found" });
+    const rawId = String(req.params.id || "").trim();
+    if (!/^\d+$/.test(rawId)) {
+      return res.status(400).json({ message: "Invalid job id" });
+    }
+    const id = Number(rawId);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      return res.status(400).json({ message: "Invalid job id" });
     }
 
-    const job = await prisma.trackedJob.deleteMany({
-      where: {
-        id: trackedId,
-        userId: req.user.id,
-      },
+    const existing = await prisma.trackedJob.findUnique({
+      where: { id },
+      select: { id: true, userId: true, engineJobId: true, role: true, company: true, deletedAt: true },
     });
 
-    if (job.count === 0) {
-      return res.status(404).json({ message: "Job not found" });
-    }
-
-    // If this tracked job owned a private engine job, clean up the private engine row too
-    // (never touches GLOBAL admin-created jobs).
-    if (existing.engineJobId && prisma.jobs && typeof prisma.jobs.deleteMany === "function") {
-      try {
-        await prisma.jobs.updateMany({
-          where: { canonical_job_id: existing.engineJobId, owner_user_id: req.user.id },
-          data: { canonical_job_id: null },
+    if (existing && !existing.deletedAt) {
+      const admin = isAdminRole(req.user.role);
+      if (!admin && Number(existing.userId) !== Number(req.user.id)) {
+        return res.status(403).json({
+          message: "You do not have permission to delete this job",
+          code: "forbidden_job_delete",
         });
-        await prisma.jobs.deleteMany({
-          where: { id: existing.engineJobId, owner_user_id: req.user.id, visibility: "PRIVATE" },
-        });
-      } catch (e) {
-        console.warn("[jobRoutes] private job cleanup skipped:", e?.message);
       }
+
+      const now = new Date();
+      const reason = typeof req.body?.reason === "string" && req.body.reason.trim()
+        ? req.body.reason.trim().slice(0, 255)
+        : null;
+
+      const updated = await prisma.trackedJob.updateMany({
+        where: { id, deletedAt: null },
+        data: { deletedAt: now, deletedBy: req.user.id, deletionReason: reason },
+      });
+
+      if (!updated || updated.count === 0) {
+        return res.status(404).json({ message: "Job not found or already deleted" });
+      }
+
+      // If this tracked job owned a private engine job, soft-delete that private engine row too
+      // (never touches GLOBAL admin-created jobs).
+      if (existing.engineJobId && prisma.jobs && typeof prisma.jobs.updateMany === "function") {
+        try {
+          await prisma.jobs.updateMany({
+            where: {
+              id: existing.engineJobId,
+              owner_user_id: existing.userId,
+              visibility: "PRIVATE",
+              deleted_at: null,
+            },
+            data: { deleted_at: now, deleted_by: req.user.id, deletion_reason: reason },
+          });
+        } catch (e) {
+          console.warn("[jobRoutes] private job soft-delete skipped:", e?.message);
+        }
+      }
+
+      await writeDeletionAudit(prisma, {
+        jobId: existing.engineJobId || null,
+        trackedJobId: existing.id,
+        deletedByUserId: req.user.id,
+        deletedByRole: admin ? "ADMIN" : "USER",
+        deletionType: "SOFT_DELETE",
+        jobVisibility: "PRIVATE",
+        jobOwnerUserId: existing.userId,
+        jobTitle: existing.role ? String(existing.role).slice(0, 255) : null,
+        companyName: existing.company ? String(existing.company).slice(0, 255) : null,
+        reason,
+        deletedAt: now,
+      });
+
+      return res.json({ message: "Job deleted", data: { id, softDeleted: true } });
     }
 
-    res.json({ message: "Job deleted" });
+    // Fallback: allow deleting catalog/engine `jobs` rows via /api/jobs/:id with strict RBAC + ownership checks.
+    const data = await softDeleteJob({
+      jobId: id,
+      actor: { id: req.user.id, role: req.user.role },
+      reason: req.body?.reason,
+    });
+    return res.json({ message: "Job deleted", data });
   } catch (err) {
+    if (err instanceof JobActionError) {
+      return res.status(err.status).json({ message: err.message, code: err.code });
+    }
     res.status(500).json({ message: err.message });
   }
 });
