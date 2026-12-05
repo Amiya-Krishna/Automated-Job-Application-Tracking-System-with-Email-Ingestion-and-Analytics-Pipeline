@@ -8,6 +8,7 @@ const { STATUS } = require("../lib/accountStatus");
 const { deleteUserAccount, LastAdminError } = require("../services/accountDeletion");
 const { logSystemActivity } = require("../services/systemActivityService");
 const { resolveJobOwnership } = require("../services/visibility");
+const { getDeletionAuditLogs } = require("../services/jobHistoryService");
 
 const USER_ROLE = "user";
 const parseId = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
@@ -59,9 +60,9 @@ router.get("/overview", async (req, res) => {
       prisma.user.count({ where: { role: ADMIN_ROLE } }),
       safeCall(() => prisma.user.count({ where: { role: USER_ROLE, status: STATUS.ACTIVE } }), 0),
       prisma.user.count({ where: { role: USER_ROLE, status: STATUS.BLOCKED } }),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" } } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, created_by_role: "ADMIN" } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, created_by_role: "USER" } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, created_by_role: "ADMIN" } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, created_by_role: "USER" } }), 0),
       prisma.companies.count(),
       prisma.job_sources.count({ where: { scope: "global" } }),
       prisma.scrapeRun.count(),
@@ -83,13 +84,13 @@ router.get("/overview", async (req, res) => {
       runningRuns,
       failedRuns24h,
     ] = await Promise.all([
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, source_type: "EMAIL" } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, source_type: "BROWSER_EXTENSION" } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, source_type: "MANUAL" } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, source_type: "DISCOVERY" } }), 0),
-      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, sourceName: "gmail" } }), 0),
-      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, sourceName: "extension" } }), 0),
-      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, OR: [{ sourceName: "manual" }, { sourceName: null }] } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "EMAIL" } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "BROWSER_EXTENSION" } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "MANUAL" } }), 0),
+      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "DISCOVERY" } }), 0),
+      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, sourceName: "gmail" } }), 0),
+      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, sourceName: "extension" } }), 0),
+      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, OR: [{ sourceName: "manual" }, { sourceName: null }] } }), 0),
       safeCall(() => prisma.user.findMany({
         where: { role: USER_ROLE },
         select: { id: true, name: true, email: true, role: true, status: true, createdAt: true },
@@ -97,7 +98,7 @@ router.get("/overview", async (req, res) => {
         take: 6,
       }), []),
       safeCall(() => prisma.jobs.findMany({
-        where: { status: { not: "duplicate" } },
+        where: { status: { not: "duplicate" }, deleted_at: null },
         select: {
           id: true,
           title: true,
@@ -374,6 +375,7 @@ router.get("/jobs", async (req, res) => {
 
     const where = {
       status: status || { not: "duplicate" },
+      deleted_at: null,
     };
     if (visibility === "GLOBAL" || visibility === "PRIVATE") where.visibility = visibility;
     if (createdByRole === "ADMIN" || createdByRole === "USER") where.created_by_role = createdByRole;
@@ -640,6 +642,18 @@ router.delete("/sources/:id", async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ message: "Invalid source id" });
   try { res.json({ message: "Source deleted", ...(await deleteSource(id, { withJobs: truthy(req.query.withJobs) })) }); } catch (err) { sendDeletionError(res, err); }
+});
+
+router.get("/audit-logs/deletions", async (req, res) => {
+  try {
+    const result = await getDeletionAuditLogs({
+      page: req.query.page,
+      pageSize: req.query.pageSize,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ message: "Could not load deletion audit logs" });
+  }
 });
 
 module.exports = router;

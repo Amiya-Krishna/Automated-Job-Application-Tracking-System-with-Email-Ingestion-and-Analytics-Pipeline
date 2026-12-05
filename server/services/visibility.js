@@ -33,13 +33,18 @@ const isAdminRole = (role) => String(role || "").toLowerCase() === "admin";
  *  - USER:  sees all GLOBAL jobs + only their OWN PRIVATE jobs.
  */
 function visibleJobsWhere(userId, role = "user") {
-  if (isAdminRole(role)) return {};
+  if (isAdminRole(role)) return { deleted_at: null };
   const id = Number(userId);
   if (!Number.isInteger(id) || id < 1) throw new Error("visibleJobsWhere: a valid user id is required");
   return {
-    OR: [
-      { visibility: VISIBILITY.GLOBAL, owner_user_id: null },
-      { owner_user_id: id },
+    AND: [
+      { deleted_at: null },
+      {
+        OR: [
+          { visibility: VISIBILITY.GLOBAL, owner_user_id: null },
+          { owner_user_id: id },
+        ],
+      },
     ],
   };
 }
@@ -53,19 +58,26 @@ function visibleUserJobsWhere(userId) {
   const id = Number(userId);
   if (!Number.isInteger(id) || id < 1) throw new Error("visibleUserJobsWhere: a valid user id is required");
   return {
-    OR: [
-      { visibility: VISIBILITY.GLOBAL, owner_user_id: null },
-      { owner_user_id: id },
+    AND: [
+      { deleted_at: null },
+      {
+        OR: [
+          { visibility: VISIBILITY.GLOBAL, owner_user_id: null },
+          { owner_user_id: id },
+        ],
+      },
     ],
   };
 }
 
-/** Prisma `where` fragment: only global (admin-created) jobs. */
-const globalJobsWhere = () => ({ owner_user_id: null, visibility: VISIBILITY.GLOBAL });
+/** Prisma `where` fragment: only global (admin-created) active jobs. */
+const globalJobsWhere = () => ({ owner_user_id: null, visibility: VISIBILITY.GLOBAL, deleted_at: null });
 
 /** Raw SQL fragment (alias `j`), parameter placeholder supplied by the caller: `$n`. */
 const visibleJobSql = (alias, placeholder, isAdmin = false) =>
-  isAdmin ? "TRUE" : `((${alias}.visibility = 'GLOBAL' AND ${alias}.owner_user_id IS NULL) OR ${alias}.owner_user_id = ${placeholder})`;
+  isAdmin
+    ? `(${alias}.deleted_at IS NULL)`
+    : `(${alias}.deleted_at IS NULL AND ((${alias}.visibility = 'GLOBAL' AND ${alias}.owner_user_id IS NULL) OR ${alias}.owner_user_id = ${placeholder}))`;
 
 /**
  * Maps whatever a client sent as "source" to the canonical origin + sourceType + platform.
