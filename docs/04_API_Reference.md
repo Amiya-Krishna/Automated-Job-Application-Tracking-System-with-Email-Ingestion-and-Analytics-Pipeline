@@ -23,6 +23,8 @@ Legend: 🔓 public · 🔑 any signed-in, active user · 🛡 admin only.
 | `POST /login` | 🔓 | `{ email, password, role?: "user"\|"admin", rememberMe? }`. Mobile/extension: `{ token, accessToken, accessTokenExpiresAt, expiresIn, refreshToken, user }`. Web: same without `refreshToken` (cookie set). Legacy: `{ token (7d), user }`. `403 account_blocked`; `403 admin_required` when the admin door is used by a non-admin. The admin door has a tighter rate limit and generic errors. |
 | `POST /refresh` | 🔓 | Rotates the refresh token (body `refreshToken`, or cookie for web). `401 session_invalid`, `401 refresh_in_progress` (retry with the token you already have), `403 account_blocked`. |
 | `GET /me` | 🔑 | `{ user: { id, name, email, role, gmailConnected, createdAt } }`. |
+| `GET /capabilities` | 🔑 | Authoritative role-based capability map (`features`, `trackedStatuses`, `portal`). |
+| `POST /change-password` | 🔑 | `{ currentPassword, newPassword }` → updates password hash, rotates `tokenVersion`, and returns a fresh `{ token, accessToken }`. |
 | `POST /logout` | 🔓 | Revokes the refresh-token family; idempotent. |
 | `POST /logout-all` | 🔑 | Revokes every session of the caller. |
 | `DELETE /account` | 🔑 | Self-delete. Body `{ password }`. `400` wrong password · `403 account_blocked` · `409 last_admin` · `429`. See [docs/11](11_Roles_Permissions_Platforms_and_Release_Notes.md). |
@@ -35,7 +37,9 @@ Legend: 🔓 public · 🔑 any signed-in, active user · 🛡 admin only.
 |---|---|
 | `POST /` | Create a tracked job (`company`, `role` required; optional status, dates, notes, `sourceUrl`, description, location, `salaryText`, `skills`, `sourceName`, `platform`). Origin is decided server-side. A duplicate (same user + external id or URL) is merged and returned with `duplicate: true`. |
 | `GET /` | The caller's tracked jobs, newest first. |
-| `GET /applied` | Unified Applied Jobs view (tracked jobs + engine applications tied to the caller's own tracked jobs). |
+| `GET /applied` | Unified Applied Jobs view (tracked jobs + engine applications + `notesCount` / `remindersCount` / `historyCount`). |
+| `POST /track/:jobId` | User-only (`403` for Admin): add a visible job into the caller's tracked pipeline (`{ status?, notes?, interviewDate?, applicationDate? }`). |
+| `GET /:id/history` | Status transition history (`previousStatus`, `newStatus`, `note`, `createdAt`) for one of the caller's tracked jobs. |
 | `PUT /:id` · `DELETE /:id` | Update / delete one of the caller's jobs (`404` otherwise). |
 
 `POST /api/ingest` (🔑) — extension capture: `{ title, company, description, sourceName, sourceUrl, ... }` → queued (`202`) with a deterministic queue id. Can only create the caller's **private** job.
@@ -44,8 +48,8 @@ Legend: 🔓 public · 🔑 any signed-in, active user · 🛡 admin only.
 
 | Method & path | Notes |
 |---|---|
-| `GET /api/engine/jobs?status=&minScore=&page=&pageSize=` | Jobs the caller may see (global + own private) with the caller's match score. |
-| `GET /api/engine/jobs/:id` | One visible job; `404` if private to someone else. |
+| `GET /api/engine/jobs?q=&location=&remoteType=&experienceLevel=&jobType=&source=&visibility=&bookmarked=&sort=&status=&minScore=&page=&pageSize=` | Jobs the caller may see (`GLOBAL` + own `PRIVATE`) with match scores, `isBookmarked`, and `trackedJob` summary. |
+| `GET /api/engine/jobs/:id` | One visible job with `isBookmarked`, `trackedJob`, `notes`, and `reminders`; `404` if private to someone else. |
 | `GET /api/companies?search=&page=&pageSize=` · `GET /api/companies/:id` | Companies visible to the caller, with job counts limited to visible jobs. |
 | `GET /api/sources` · `GET /api/sources/:id` | Audience decided by the database role: users get Manual/Gmail/Extension (own data); admins get the seven fetched sources. A source of the other audience is `404`. |
 
@@ -58,11 +62,16 @@ Legend: 🔓 public · 🔑 any signed-in, active user · 🛡 admin only.
 | `POST /:id/submit` | The user confirms they submitted (the engine never submits). |
 | `POST /:id/outcome` | `{ status }` records interview / offer / rejected and feeds the learning loop. |
 
-## 5. Profile, analytics
+## 5. Profile, bookmarks, workspace & analytics
 
 | Method & path | Access | Purpose |
 |---|---|---|
-| `GET /api/profile` · `POST /api/profile` | 🔑 | The caller's matching profile (name/email fall back to the account). |
+| `GET /api/dashboard/summary` | 🔑 | User personal workspace overview (visible/matched counts, pipeline breakdown, upcoming/overdue reminders, recent jobs & activity). |
+| `GET/POST/DELETE /api/bookmarks/:jobId` | 🔑 | User-only bookmarked jobs (`403` on POST / empty list for Admin). |
+| `GET/POST/PATCH/DELETE /api/notes` | 🔑 | Private notes linked to `jobId` or `trackedJobId`. |
+| `GET/POST/PATCH/DELETE /api/reminders` | 🔑 | Scheduled follow-ups/deadlines (`?filter=all\|upcoming\|overdue\|completed`). |
+| `GET/POST/DELETE /api/filters` | 🔑 | Saved matched-jobs search filter presets. |
+| `GET /api/profile` · `POST /api/profile` | 🔑 | Candidate matching profile (`403 admin_no_candidate_profile` for Admins). |
 | `GET /api/analytics` · `/metrics` · `/funnel` (`?range=days`) | 🔑 | Per-user numbers computed live from the caller's tracked jobs. |
 | `GET /api/analytics/summary` | 🛡 | System-wide summary. |
 
@@ -103,7 +112,9 @@ Documented in [docs/09](09_Gmail_Integration_and_Resume_Tailoring.md): `GET /cur
 
 | Method & path | Purpose |
 |---|---|
-| `GET /overview` | Counts: users, admins, blocked users, global jobs, companies, sources, discovery runs. |
+| `GET /overview` | Counts: users, admins, blocked users, global jobs, private jobs, companies, sources, discovery runs, source distribution. |
+| `GET /profile` · `PATCH /profile` | Admin identity and security metadata (`activeSessions`, `tokenVersion`); rejects candidate resume/skill fields. |
+| `GET /jobs` · `POST /jobs` | List indexed catalog jobs or publish a `GLOBAL` job. |
 | `GET /users?q=&status=&role=&page=&pageSize=` | Paged user list (no secrets). |
 | `POST /users/:id/block` · `POST /users/:id/unblock` | Reversible account block. |
 | `DELETE /users/:id` | Permanent deletion of a normal user. |

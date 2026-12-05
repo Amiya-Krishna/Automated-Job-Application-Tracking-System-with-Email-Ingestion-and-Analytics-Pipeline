@@ -1,11 +1,12 @@
 # 08 — Browser Extension (Chrome, Manifest V3)
 
-Version 1.2.0. 92 tests (Node test runner + jsdom).
+Version 1.2.0. 98 tests (Node test runner + jsdom).
 
 ## What it does
 
 - Floating **Save to TrackTrail** button on job pages of LinkedIn, Indeed, Naukri, Internshala, Wellfound and Unstop; saved jobs keep their canonical posting URL.
-- Popup mini-dashboard: browse, search, filter, add, change status, delete; full dashboard page with Matched Jobs (read-only catalog), Applications, Analytics, Profile, Sources, Companies, Email (Gmail scan) and **My Resumes**.
+- Popup mini-dashboard: browse, search, filter across all 7 canonical tracking statuses (`Interested`, `Applied`, `Interview Scheduled`, `Assessment`, `Offer Received`, `Rejected`, `Withdrawn`), add, change status, delete, and display Admin-mode notice when logged in as an administrator.
+- Full extension dashboard (`dashboard.html`): Matched Jobs (searchable/filterable by visibility `GLOBAL`/`PRIVATE`, source, remote mode, sort, min score, with bookmark toggle and quick track), **Saved Jobs** (`/api/bookmarks`), Applications (all 7 statuses + status history), **Reminders** (`/api/reminders`), Analytics, Profile, Sources, Companies, Email (Gmail scan with server-parsed stats), and **My Resumes**.
 - **Resume match** panel on job pages: analyse the posting against the resume, or start a tailoring run and review the result in the web app. The extension contains no AI logic or credentials; it extracts the job and calls the authenticated `/api/resume/*` API.
 
 ## Extraction
@@ -16,7 +17,7 @@ Layered per field: platform selectors → schema.org `JobPosting` JSON-LD → pa
 
 - Manifest permissions are minimal: `storage`, `activeTab`, and host access to the API origin. Content scripts run only on the six job sites. CSP: `script-src 'self'; object-src 'self'`.
 - Authentication uses the same short-lived access token plus rotating refresh token as mobile (`x-client: extension`); a blocked account is signed out and shown the blocked message without retrying.
-- The extension never calls admin APIs (a test asserts this). Saved jobs are always **private** to the user: the server re-classifies whatever source the extension sends, so it cannot create global jobs.
+- The extension never calls `/admin` or `/scrape` endpoints (verified by `sources.test.js`). When signed in as an Admin, `background.js` syncs `GET_CAPABILITIES` (`GET /api/auth/capabilities` with safe offline fallback), hides candidate-only tabs in `dashboard.js` so failing `403` calls are never issued, and handles `admin_no_resumes` / `admin_no_candidate_profile` cleanly in `ui-errors.js` and `tailor-panel.js`. Saved jobs from non-admin users are always **private** to the user.
 - Gmail OAuth for the extension runs in the existing tab; the server signs the relay page and extension id into the OAuth `state`; refresh tokens stay server-side.
 
 ## Install

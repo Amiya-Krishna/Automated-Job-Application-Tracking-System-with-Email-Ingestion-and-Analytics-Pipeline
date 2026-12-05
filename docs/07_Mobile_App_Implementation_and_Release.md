@@ -1,6 +1,6 @@
 # 07 — Mobile App (Expo / React Native)
 
-Stack: Expo SDK 57, React Native 0.86, Expo Router, TypeScript (strict), TanStack Query, React Hook Form + Zod, Axios. No WebViews. 75 tests; `tsc --noEmit` and `expo lint` clean.
+Stack: Expo SDK 57, React Native 0.86, Expo Router, TypeScript (strict), TanStack Query, React Hook Form + Zod, Axios. No WebViews. 79 tests passing; `tsc --noEmit`, `expo lint`, and Android/iOS production bundle checks clean.
 
 The app is a native client of the same REST API as the web app; it has no backend or business logic of its own.
 
@@ -8,7 +8,7 @@ The app is a native client of the same REST API as the web app; it has no backen
 
 | Layer | Role |
 |---|---|
-| `app/` | File-based routes: `(auth)` stack, `(drawer)/(tabs)` (Home, Jobs, Applications, Alerts, Profile) and feature stacks (application, job, companies, sources, resumes, tailor, account, legal) |
+| `app/` | File-based routes: `(auth)` stack, role-aware `(drawer)/(tabs)` (User: Home, Jobs, Tracker, Alerts, Profile; Admin: Overview, Catalog, Users, Alerts, Admin) and protected feature stacks (`application`, `job`, `companies`, `sources`, `resumes`, `tailor`, `reminders`, `admin`, `account`, `legal`) |
 | `services/` | The only code that knows endpoint paths; one shared Axios client with token refresh |
 | `hooks/` | TanStack Query hooks over `services/`; screens never call `services/` directly |
 | `types/` | Contract types for each API area |
@@ -18,9 +18,9 @@ The app is a native client of the same REST API as the web app; it has no backen
 
 - Session in **Expo SecureStore** (Keychain / Android Keystore, `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`): 15-minute access token plus rotating refresh token. Concurrent 401s share one refresh; a revoked or blocked session ends cleanly.
 - Blocked account → session ended, blocked message shown (also at login). Settings → **Delete account** requires typing `DELETE` plus the password, then clears the session, query cache, saved items and push registration.
-- Notifications and saved jobs are per account, not per device; caches are keyed to the user and cleared on logout.
+- Notifications and saved jobs (`/api/bookmarks`) are server-backed per account rather than device-local; React Query caches and legacy local storage are cleared on logout/deletion.
 - Logging is silent in release builds and redacts tokens, emails and resume content; Sentry is optional (off without a DSN) and scrubs PII.
-- There is **no admin UI on mobile**; administration is web-only.
+- **Role-based separation**: AuthProvider consumes `GET /api/auth/capabilities` (with safe role-based fallback during transient network outages), isolates User vs Admin routes with `Stack.Protected`, `Drawer.Protected`, and `NativeTabs.Trigger hidden`, and validates deep links/push targets via `isHrefAllowedForRole`. Candidate-only routes (`resumes`, `tailor`, `applications`, `saved-jobs`, `reminders`, `analytics`) are unreachable for Admins, who instead receive Admin Overview, System & Global Jobs, Add Global Job, User Management, Discovery/Sources, Company/Source deletion, and Admin Profile screens.
 
 ## Push, reminders and deep links
 
@@ -45,7 +45,4 @@ eas submit --profile production --platform android   # (or ios)
 
 ## Known limitations
 
-- Resume **file upload** is a hand-off to the web app (no native document picker); mobile lists, activates and exports as text.
-- A password-reset deep link does not navigate while the device already has an active session (the reset screen lives in the signed-out route group); sign out first.
-- The hosted legal pages under `server/public/legal/` are templates with placeholders (for example a data-retention figure in brackets) and **must be edited before a store submission**.
-- Store builds and push delivery were not exercised in the verification environment (no devices or store accounts); they are covered by configuration tests only.
+- Push delivery and store binaries were not exercised in the verification environment (no physical devices or store accounts); they are covered by configuration, bundle, and HTTP integration tests.

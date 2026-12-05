@@ -8,7 +8,8 @@ All rules below are enforced **server-side**. Hiding a button in a client is a c
 
 | Capability | User | Admin |
 |---|---|---|
-| Tracker, Applied Jobs, Matched Jobs (view), Analytics, Gmail, resume tailoring | ✅ | ✅ |
+| Tracker, Applied Jobs, Matched Jobs, Bookmarks, Reminders, Notes, Resumes & Tailor, Candidate Profile, Personal Analytics | ✅ | ❌ `403` (`admin_no_resumes`, `admin_no_candidate_profile`, etc.) |
+| Capabilities endpoint (`GET /api/auth/capabilities`) | ✅ Candidate capabilities | ✅ Admin capabilities |
 | Sources page | Manual / Gmail / Extension, **own** data only | The seven fetched sources only; never users' private jobs |
 | Companies | Global companies + companies from own jobs | Same rule |
 | Job Discovery (UI and `/api/scrape/*`) | ❌ `403` | ✅ |
@@ -99,7 +100,7 @@ The web (Profile → Danger zone) and mobile (Settings → Delete account) clien
 
 Guards on block / unblock / delete: invalid id `400`; own account `400 cannot_modify_self`; unknown `404`; target is an admin `403 cannot_manage_admin`; non-admin caller `403 admin_required`; anonymous `401`. The target always comes from the URL and is re-loaded from the database.
 
-There is no admin UI on mobile or in the extension; user management is web-only.
+User management and Admin Console (`Overview`, `Users`, `System & Global Jobs`, `Add Global Job`, `Admin Profile`) are available in the Web Admin Panel and Mobile Admin workspace. The browser extension remains a candidate productivity tool (`sources.test.js` forbids `/admin` and `/scrape` API calls) and disables candidate-only screens gracefully if an admin signs in.
 
 ## 4. Catalog deletion (admin)
 
