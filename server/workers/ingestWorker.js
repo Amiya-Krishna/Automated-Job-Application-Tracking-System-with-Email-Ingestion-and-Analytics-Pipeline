@@ -47,7 +47,7 @@ const ingestWorker = new Worker(
   },
   {
     connection,
-    concurrency: 4,
+    concurrency: Math.max(1, Number(process.env.INGEST_CONCURRENCY) || 2),
     removeOnComplete: true,
     removeOnFail: false,
   },

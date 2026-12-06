@@ -1,5 +1,5 @@
 const { query } = require("../lib/prisma");
-const { normalize, contentHash, titleSimilarity } = require("./textUtils");
+const { normalize, contentHash, titleSimilarity, parseSafeDate } = require("./textUtils");
 const { TfIdf } = require("natural");
 
 const FUZZY_THRESHOLD = 0.85;
@@ -67,6 +67,8 @@ async function findDuplicate(newJob) {
     ? "((visibility = 'GLOBAL' AND owner_user_id IS NULL) OR owner_user_id = $4::int)"
     : "(visibility = 'GLOBAL' AND owner_user_id IS NULL AND $4::int IS NULL)";
 
+  const safePostedAt = parseSafeDate(newJob.postedAt);
+
   const candidates = await query(
     `SELECT id, normalized_title, description FROM jobs
      WHERE company_id = $1
@@ -76,7 +78,7 @@ async function findDuplicate(newJob) {
        AND ($2::timestamptz IS NULL OR posted_at BETWEEN $2::timestamptz - make_interval(days => $3::int)
                                                        AND $2::timestamptz + make_interval(days => $3::int))
      ORDER BY (owner_user_id IS NULL) DESC, id ASC`,
-    [newJob.companyId, newJob.postedAt || null, DATE_WINDOW_DAYS, owner],
+    [newJob.companyId, safePostedAt, DATE_WINDOW_DAYS, owner],
   );
 
   for (const candidate of candidates.rows) {

@@ -17,6 +17,7 @@ const prisma = require("../lib/prisma");
 const { buildGmailQuery, filterJobEmails } = require("../services/emailRelevance");
 const { normalizeJobUrl } = require("../services/jobUrl");
 const { isAdminRole } = require("../services/visibility");
+const { parseSafeDate } = require("../services/textUtils");
 
 // MOBILE OAUTH (Phase 3 addition): unlike the browser extension, there is
 // no single fixed redirect URL for mobile — a standalone/dev-client build
@@ -264,7 +265,7 @@ router.post("/import", auth, async (req, res) => {
         sourceType: "EMAIL",
         sourceUrl: normalizeJobUrl(body.sourceUrl) || `internal://gmail-admin/${body.messageId || Date.now()}`,
         externalJobId: body.messageId ? String(body.messageId) : null,
-        postedAt: body.applicationDate ? new Date(body.applicationDate) : new Date(),
+        postedAt: body.applicationDate != null ? (parseSafeDate(body.applicationDate) || new Date()) : new Date(),
         ownerUserId: null,
         createdByUserId: req.user.id,
         createdByRole: "ADMIN",
@@ -307,7 +308,7 @@ router.post("/import", auth, async (req, res) => {
         interviewDate,
         notes: body.contactEmail ? `${body.notes || ""}${body.notes ? " · " : ""}Contact: ${body.contactEmail}` : body.notes,
         applicationDate: body.applicationDate
-          ? new Date(body.applicationDate)
+          ? (parseSafeDate(body.applicationDate) || new Date())
           : new Date(),
         sourceName: "gmail",
         sourceUrl: normalizeJobUrl(body.sourceUrl),

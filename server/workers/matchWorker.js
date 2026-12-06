@@ -113,7 +113,7 @@ const matchWorker = new Worker(
 
     return { status: "ok", jobId, scored: results.length };
   },
-  { connection, concurrency: 4 },
+  { connection, concurrency: Math.max(1, Number(process.env.MATCH_CONCURRENCY) || 2) },
 );
 
 matchWorker.on("failed", (job, err) => {

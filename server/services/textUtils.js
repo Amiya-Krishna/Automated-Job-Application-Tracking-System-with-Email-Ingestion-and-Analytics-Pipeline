@@ -104,4 +104,65 @@ function stripHtml(html = "") {
   return text;
 }
 
-module.exports = { normalize, tokenize, contentHash, titleSimilarity, stripHtml, STOPWORDS };
+// Safely normalizes incoming date values (Date, ISO 8601, RFC 2822, or finite epoch ms)
+// into a valid JS Date object, or null when missing / malformed / invalid.
+// Never casts arbitrary words, relative phrases ("2 days ago"), or calendar overflows
+// like "2026-02-31" into bogus timestamps.
+function parseSafeDate(value) {
+  if (value === null || value === undefined || value === "") return null;
+
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : new Date(value.getTime());
+  }
+
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return null;
+    const yr = d.getUTCFullYear();
+    return yr >= 1970 && yr <= 2100 ? d : null;
+  }
+
+  if (typeof value !== "string") return null;
+  const s = value.trim();
+  if (!s || s.length > 100) return null;
+
+  // Reject pure digits or obvious non-date tokens (e.g. "123", "2 days ago", "test 1")
+  if (/^\d+$/.test(s)) return null;
+  if (/^(null|undefined|nan|invalid|n\/a|none|tbd)$/i.test(s)) return null;
+
+  // Strict YYYY-MM-DD calendar check to reject rollover dates like 2026-02-31
+  const ymd = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (ymd) {
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (y < 1970 || y > 2100 || m < 1 || m > 12 || day < 1 || day > 31) return null;
+    const d = new Date(Date.UTC(y, m - 1, day));
+    if (
+      d.getUTCFullYear() !== y ||
+      d.getUTCMonth() + 1 !== m ||
+      d.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return d;
+  }
+
+  // Must resemble an ISO timestamp, slash/dash date, or standard month-name date
+  const looksLikeDate =
+    /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(s) ||
+    /^\d{4}\/\d{1,2}\/\d{1,2}(?:\s+\d{1,2}:\d{2})?$/.test(s) ||
+    /^(?:[A-Za-z]{3},\s*)?(?:\d{1,2}\s+)?[A-Za-z]{3,9}\s+\d{1,2}(?:,|\s)+\d{4}/.test(s) ||
+    /^[A-Za-z]{3,9}\s+\d{1,2},\s*\d{4}/.test(s) ||
+    /^\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}/.test(s);
+
+  if (!looksLikeDate) return null;
+
+  const parsed = new Date(s);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const yr = parsed.getUTCFullYear();
+  return yr >= 1970 && yr <= 2100 ? parsed : null;
+}
+
+module.exports = { normalize, tokenize, contentHash, titleSimilarity, stripHtml, parseSafeDate, STOPWORDS };

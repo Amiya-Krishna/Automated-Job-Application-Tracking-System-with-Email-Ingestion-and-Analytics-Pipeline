@@ -30,9 +30,14 @@ class JobActionError extends Error {
   }
 }
 
-async function runInTx(db, fn) {
+const DEFAULT_TX_OPTIONS = {
+  maxWait: Math.max(5000, Number(process.env.PRISMA_TX_MAX_WAIT_MS) || 15000),
+  timeout: Math.max(10000, Number(process.env.PRISMA_TX_TIMEOUT_MS) || 30000),
+};
+
+async function runInTx(db, fn, txOptions = {}) {
   if (db && typeof db.$transaction === "function") {
-    return db.$transaction(fn);
+    return db.$transaction(fn, { ...DEFAULT_TX_OPTIONS, ...txOptions });
   }
   return fn(db);
 }
@@ -360,7 +365,7 @@ async function getJobHistory(options, db = prisma) {
     const limitPlaceholder = `$${sqlCtx.paramsWithDate.length + 1}`;
     const offsetPlaceholder = `$${sqlCtx.paramsWithDate.length + 2}`;
 
-    const [facetRows, countRows, statsRows, idRows, ownerRows] = await Promise.all([
+    const [facetRows, countRows, statsRows] = await Promise.all([
       db.$queryRawUnsafe(
         `SELECT
            EXTRACT(YEAR FROM ${sqlCtx.tsExpr})::int AS year,
@@ -399,6 +404,9 @@ async function getJobHistory(options, db = prisma) {
          WHERE ${authOnlyWhere}`,
         ...authParams,
       ),
+    ]);
+
+    const [idRows, ownerRows] = await Promise.all([
       db.$queryRawUnsafe(
         `SELECT j.id
          FROM jobs j
@@ -1034,8 +1042,9 @@ async function hardDeleteJobRecords(
           ? "Automatically permanently deleted after 30-day retention period"
           : "Permanently deleted";
 
-    for (const rec of deletedPrimaryRecords.filter((r) => r.status !== "duplicate")) {
-      await writeDeletionAudit(tx, {
+    const auditEntries = deletedPrimaryRecords
+      .filter((r) => r.status !== "duplicate")
+      .map((rec) => ({
         jobId: rec.id,
         trackedJobId: null,
         deletedByUserId: actorUserId,
@@ -1047,7 +1056,20 @@ async function hardDeleteJobRecords(
         companyName: rec.companies?.name ? String(rec.companies.name).slice(0, 255) : null,
         reason: cleanReason,
         deletedAt: now,
-      });
+      }));
+
+    if (auditEntries.length > 0) {
+      if (tx?.jobDeletionLog && typeof tx.jobDeletionLog.createMany === "function") {
+        try {
+          await tx.jobDeletionLog.createMany({ data: auditEntries });
+        } catch (err) {
+          console.warn("[jobHistory] batch deletion audit log skipped:", err?.message);
+        }
+      } else {
+        for (const entry of auditEntries) {
+          await writeDeletionAudit(tx, entry);
+        }
+      }
     }
 
     if (!isSystemCleanup) {

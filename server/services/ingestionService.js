@@ -1,5 +1,6 @@
-const { query } = require("../lib/prisma");
-const { normalize, contentHash } = require("./textUtils");
+const { query, withDbRetry } = require("../lib/prisma");
+const runWithDbRetry = typeof withDbRetry === "function" ? withDbRetry : (fn) => fn(0);
+const { normalize, contentHash, parseSafeDate } = require("./textUtils");
 const { findDuplicate } = require("./dedupService");
 const { matchQueue, isQueueReady } = require("../queue");
 const queueUsable = (q) => (typeof isQueueReady === "function" ? isQueueReady(q) : Boolean(q && (!q.opts?.connection || q.opts.connection.status === "ready")));
@@ -165,20 +166,26 @@ async function ingestJob(payload) {
     : [];
   const cleanUrl = normalizeJobUrl(payload.sourceUrl) || payload.sourceUrl || `internal://job/${Date.now()}`;
   const cleanDescription = typeof payload.description === "string" ? payload.description : "";
+  const safePostedAt = parseSafeDate(payload.postedAt);
 
   const normalizedPayload = {
     ...payload,
     description: cleanDescription,
     sourceUrl: cleanUrl,
+    postedAt: safePostedAt,
   };
 
   const normalizedCompany = normalize(payload.company);
-  const upserted = await query(
-    `INSERT INTO companies (name, normalized_name)
-     VALUES ($1, $2)
-     ON CONFLICT (normalized_name) DO UPDATE SET name = companies.name
-     RETURNING id`,
-    [payload.company, normalizedCompany],
+  const upserted = await runWithDbRetry(
+    () =>
+      query(
+        `INSERT INTO companies (name, normalized_name)
+         VALUES ($1, $2)
+         ON CONFLICT (normalized_name) DO UPDATE SET name = companies.name
+         RETURNING id`,
+        [payload.company, normalizedCompany],
+      ),
+    { maxRetries: 2, baseDelayMs: 250, operation: "upsert_company" },
   );
   const companyId = upserted.rows[0].id;
 
@@ -187,7 +194,7 @@ async function ingestJob(payload) {
     company: payload.company,
     description: cleanDescription,
     companyId,
-    postedAt: payload.postedAt,
+    postedAt: safePostedAt,
     ownerUserId,
     visibility,
   });
@@ -201,7 +208,7 @@ async function ingestJob(payload) {
                           remote_type, source_id, source_url, external_job_id,
                           canonical_job_id, status, posted_at, content_hash, salary_text, skills,
                           owner_user_id, created_by_user_id, created_by_role, visibility, source_type, platform, experience_level, job_type)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'duplicate',$11,$12,$13,$14::text[],$15::int,$16::int,$17,$18,$19,$20,$21,$22)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'duplicate',$11::timestamptz,$12,$13,$14::text[],$15::int,$16::int,$17,$18,$19,$20,$21,$22)
        ON CONFLICT ${conflictTarget} DO NOTHING
        RETURNING id`,
       [
@@ -215,7 +222,7 @@ async function ingestJob(payload) {
         cleanUrl,
         payload.externalJobId || null,
         duplicate.id,
-        payload.postedAt || null,
+        safePostedAt,
         hash,
         salaryText,
         skills,
@@ -246,8 +253,9 @@ async function ingestJob(payload) {
                         remote_type, source_id, source_url, external_job_id,
                         status, posted_at, content_hash, salary_text, skills,
                         owner_user_id, created_by_user_id, created_by_role, visibility, source_type, platform, experience_level, job_type)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'new',$10,$11,$12,$13::text[],$14::int,$15::int,$16,$17,$18,$19,$20,$21)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'new',$10::timestamptz,$11,$12,$13::text[],$14::int,$15::int,$16,$17,$18,$19,$20,$21)
      ON CONFLICT ${conflictTarget} DO UPDATE SET scraped_at = now(),
+       posted_at = COALESCE(EXCLUDED.posted_at, jobs.posted_at),
        salary_text = COALESCE(EXCLUDED.salary_text, jobs.salary_text),
        experience_level = COALESCE(EXCLUDED.experience_level, jobs.experience_level),
        job_type = COALESCE(EXCLUDED.job_type, jobs.job_type),
@@ -263,7 +271,7 @@ async function ingestJob(payload) {
       sourceId,
       cleanUrl,
       payload.externalJobId || null,
-      payload.postedAt || null,
+      safePostedAt,
       hash,
       salaryText,
       skills,

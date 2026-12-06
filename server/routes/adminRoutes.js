@@ -9,12 +9,24 @@ const { deleteUserAccount, LastAdminError } = require("../services/accountDeleti
 const { logSystemActivity } = require("../services/systemActivityService");
 const { resolveJobOwnership } = require("../services/visibility");
 const { getDeletionAuditLogs } = require("../services/jobHistoryService");
+const { parseSafeDate } = require("../services/textUtils");
 
 const USER_ROLE = "user";
 const parseId = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
 const safeCall = async (fn, fallback) => {
   try { return await fn(); } catch { return fallback; }
 };
+
+// Bounds concurrent Prisma calls per request so /admin/overview never spikes
+// Neon's pooled connection limit when workers are active simultaneously.
+async function runInBatches(thunks, batchSize = 4) {
+  const results = [];
+  for (let i = 0; i < thunks.length; i += batchSize) {
+    const chunk = thunks.slice(i, i + batchSize);
+    results.push(...(await Promise.all(chunk.map((fn) => fn()))));
+  }
+  return results;
+}
 
 function buildDateBuckets(days = 14) {
   const buckets = [];
@@ -35,14 +47,16 @@ function buildDateBuckets(days = 14) {
 router.get("/overview", async (req, res) => {
   try {
     const dbStart = Date.now();
-    const dbHealth = await safeCall(async () => {
-      if (typeof prisma.$queryRaw === "function") {
-        await prisma.$queryRaw`SELECT 1`;
-        return { ok: true, latencyMs: Date.now() - dbStart };
-      }
-      await prisma.user.count();
-      return { ok: true, latencyMs: Date.now() - dbStart };
-    }, { ok: false, latencyMs: null });
+    const dbHealth = typeof prisma.checkDatabaseHealth === "function"
+      ? await prisma.checkDatabaseHealth(prisma)
+      : await safeCall(async () => {
+          if (typeof prisma.$queryRaw === "function") {
+            await prisma.$queryRaw`SELECT 1`;
+            return { ok: true, latencyMs: Date.now() - dbStart };
+          }
+          await prisma.user.count();
+          return { ok: true, latencyMs: Date.now() - dbStart };
+        }, { ok: false, latencyMs: null });
 
     const [
       users,
@@ -55,20 +69,6 @@ router.get("/overview", async (req, res) => {
       companies,
       sources,
       runs,
-    ] = await Promise.all([
-      prisma.user.count({ where: { role: USER_ROLE } }),
-      prisma.user.count({ where: { role: ADMIN_ROLE } }),
-      safeCall(() => prisma.user.count({ where: { role: USER_ROLE, status: STATUS.ACTIVE } }), 0),
-      prisma.user.count({ where: { role: USER_ROLE, status: STATUS.BLOCKED } }),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, created_by_role: "ADMIN" } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, created_by_role: "USER" } }), 0),
-      prisma.companies.count(),
-      prisma.job_sources.count({ where: { scope: "global" } }),
-      prisma.scrapeRun.count(),
-    ]);
-
-    const [
       emailEngineJobs,
       extensionEngineJobs,
       manualEngineJobs,
@@ -83,21 +83,31 @@ router.get("/overview", async (req, res) => {
       queuedRuns,
       runningRuns,
       failedRuns24h,
-    ] = await Promise.all([
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "EMAIL" } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "BROWSER_EXTENSION" } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "MANUAL" } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "DISCOVERY" } }), 0),
-      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, sourceName: "gmail" } }), 0),
-      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, sourceName: "extension" } }), 0),
-      safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, OR: [{ sourceName: "manual" }, { sourceName: null }] } }), 0),
-      safeCall(() => prisma.user.findMany({
+    ] = await runInBatches([
+      () => prisma.user.count({ where: { role: USER_ROLE } }),
+      () => prisma.user.count({ where: { role: ADMIN_ROLE } }),
+      () => safeCall(() => prisma.user.count({ where: { role: USER_ROLE, status: STATUS.ACTIVE } }), 0),
+      () => prisma.user.count({ where: { role: USER_ROLE, status: STATUS.BLOCKED } }),
+      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null } }), 0),
+      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, created_by_role: "ADMIN" } }), 0),
+      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, created_by_role: "USER" } }), 0),
+      () => prisma.companies.count(),
+      () => prisma.job_sources.count({ where: { scope: "global" } }),
+      () => prisma.scrapeRun.count(),
+      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "EMAIL" } }), 0),
+      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "BROWSER_EXTENSION" } }), 0),
+      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "MANUAL" } }), 0),
+      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "DISCOVERY" } }), 0),
+      () => safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, sourceName: "gmail" } }), 0),
+      () => safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, sourceName: "extension" } }), 0),
+      () => safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, OR: [{ sourceName: "manual" }, { sourceName: null }] } }), 0),
+      () => safeCall(() => prisma.user.findMany({
         where: { role: USER_ROLE },
         select: { id: true, name: true, email: true, role: true, status: true, createdAt: true },
         orderBy: { createdAt: "desc" },
         take: 6,
       }), []),
-      safeCall(() => prisma.jobs.findMany({
+      () => safeCall(() => prisma.jobs.findMany({
         where: { status: { not: "duplicate" }, deleted_at: null },
         select: {
           id: true,
@@ -115,18 +125,18 @@ router.get("/overview", async (req, res) => {
         orderBy: { scraped_at: "desc" },
         take: 8,
       }), []),
-      safeCall(() => prisma.systemActivity.findMany({
+      () => safeCall(() => prisma.systemActivity.findMany({
         orderBy: { createdAt: "desc" },
         take: 12,
       }), []),
-      safeCall(() => prisma.user.findMany({
+      () => safeCall(() => prisma.user.findMany({
         where: { role: USER_ROLE, createdAt: { gte: new Date(Date.now() - 14 * 86400000) } },
         select: { createdAt: true },
       }), []),
-      safeCall(() => prisma.scrapeRun.count({ where: { status: "queued" } }), 0),
-      safeCall(() => prisma.scrapeRun.count({ where: { status: "running" } }), 0),
-      safeCall(() => prisma.scrapeRun.count({ where: { status: "failed", createdAt: { gte: new Date(Date.now() - 86400000) } } }), 0),
-    ]);
+      () => safeCall(() => prisma.scrapeRun.count({ where: { status: "queued" } }), 0),
+      () => safeCall(() => prisma.scrapeRun.count({ where: { status: "running" } }), 0),
+      () => safeCall(() => prisma.scrapeRun.count({ where: { status: "failed", createdAt: { gte: new Date(Date.now() - 86400000) } } }), 0),
+    ], 4);
 
     const emailJobs = emailEngineJobs + unbridgedEmail;
     const extensionJobs = extensionEngineJobs + unbridgedExtension;
@@ -445,7 +455,7 @@ router.post("/jobs", async (req, res) => {
       platform: ownership.platform,
       sourceUrl: typeof b.sourceUrl === "string" && b.sourceUrl.trim() ? b.sourceUrl.trim() : `internal://admin-job/${Date.now()}`,
       externalJobId: b.externalJobId ? String(b.externalJobId).slice(0, 255) : null,
-      postedAt: b.postedAt ? new Date(b.postedAt) : new Date(),
+      postedAt: b.postedAt != null ? parseSafeDate(b.postedAt) : new Date(),
       ownerUserId: null,
       createdByUserId: req.user.id,
       createdByRole: "ADMIN",
