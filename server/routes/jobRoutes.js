@@ -9,7 +9,8 @@ const { resolveJobOwnership, isAdminRole, visibleJobsWhere } = require("../servi
 const { ensureCompany } = require("../services/companyService");
 const { logSystemActivity } = require("../services/systemActivityService");
 const { softDeleteJob, writeDeletionAudit, runInTx, JobActionError } = require("../services/jobHistoryService");
-const { purgeExpiredDeletedJobs } = require("../services/deletedJobCleanupService");
+const { runScheduledCleanupPass } = require("../services/deletedJobCleanupService");
+const { parseSafeDate } = require("../services/textUtils");
 
 router.use("/history", auth, require("./jobHistoryRoutes"));
 
@@ -21,7 +22,7 @@ router.post("/cleanup-expired", async (req, res) => {
   const a = crypto.createHash("sha256").update(given).digest();
   const b = crypto.createHash("sha256").update(secret).digest();
   if (!crypto.timingSafeEqual(a, b)) return res.status(401).json({ message: "Unauthorized" });
-  const result = await purgeExpiredDeletedJobs();
+  const result = await runScheduledCleanupPass();
   if (!result.ok) return res.status(500).json({ message: "Deleted job cleanup failed" });
   return res.json(result);
 });
@@ -168,7 +169,7 @@ router.post("/", auth, async (req, res) => {
         platform: ownership.platform,
         sourceUrl: req.body.sourceUrl || `internal://admin-job/${Date.now()}`,
         externalJobId: req.body.externalJobId ? String(req.body.externalJobId).slice(0, 255) : null,
-        postedAt: req.body.postedAt || new Date(),
+        postedAt: req.body.postedAt != null ? parseSafeDate(req.body.postedAt) : new Date(),
         ownerUserId: null,
         createdByUserId: req.user.id,
         createdByRole: "ADMIN",
@@ -235,7 +236,7 @@ router.post("/", auth, async (req, res) => {
         interviewDate: normalizeInterviewDate(req.body.interviewDate),
         notes: req.body.notes,
         applicationDate: req.body.applicationDate
-          ? new Date(req.body.applicationDate)
+          ? (parseSafeDate(req.body.applicationDate) || new Date())
           : new Date(),
         sourceName: ownership.sourceName,
         platform: ownership.platform,

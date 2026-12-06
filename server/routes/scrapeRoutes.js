@@ -1,9 +1,15 @@
 const router = require("express").Router();
 const auth = require("../middleware/authMiddleware");
+const requireAdmin = require("../middleware/requireAdmin");
 const prisma = require("../lib/prisma");
 const { scrapeQueue } = require("../queue");
 const { allowAction } = require("../services/rateLimiter");
 const { ADAPTERS } = require("../services/jobDiscovery");
+const { parsePositiveInt } = require("../services/jobHistoryService");
+const {
+  deleteDiscoveryRun,
+  DiscoveryRunActionError,
+} = require("../services/discoveryRunCleanupService");
 
 const VALID_SOURCES = Object.keys(ADAPTERS); // linkedin, indeed, remotive, naukri, internshala, wellfound, unstop
 // (Mounted behind auth + requireAdmin in server.js: every route in this file is admin-only.)
@@ -120,10 +126,13 @@ router.post("/run", auth, async (req, res) => {
 // header any client, proxy, or cache might still send. Response shape,
 // status codes, and every other route are unchanged; this doesn't touch
 // caching anywhere else in the API.
-router.get("/runs/:id", auth, async (req, res) => {
+router.get("/runs/:id", auth, requireAdmin, async (req, res) => {
   try {
+    const runId = parsePositiveInt(req.params.id);
+    if (!runId) return res.status(400).json({ message: "Invalid run id" });
+
     const run = await prisma.scrapeRun.findFirst({
-      where: { id: Number(req.params.id), userId: req.user.id },
+      where: { id: runId, userId: req.user.id },
     });
     if (!run) return res.status(404).json({ message: "Run not found" });
     res.set("Cache-Control", "no-store");
@@ -134,7 +143,7 @@ router.get("/runs/:id", auth, async (req, res) => {
 });
 
 // GET /api/scrape/runs — recent run history for the dashboard control.
-router.get("/runs", auth, async (req, res) => {
+router.get("/runs", auth, requireAdmin, async (req, res) => {
   try {
     const runs = await prisma.scrapeRun.findMany({
       where: { userId: req.user.id },
@@ -147,37 +156,24 @@ router.get("/runs", auth, async (req, res) => {
   }
 });
 
-// DELETE /api/scrape/runs/:id — remove one of the current user's own
-// discovery-run history entries.
+// DELETE /api/scrape/runs/:id — permanently remove an admin's own
+// discovery-run history entry.
 //
-// Data-model note (see the investigation in the accompanying report): the
-// "cards" shown on this page's "Recent runs" list are ScrapeRun rows —
-// metadata about a search the user triggered (query, sources, status) —
-// never actual job postings. A ScrapeRun has no downstream foreign-key
-// references anywhere in the schema (confirmed: only `User.scrapeRuns`
-// points at it, nothing points *into* it), and it's already strictly
-// single-user (`userId`, `onDelete: Cascade` from User). So unlike the
-// shared `jobs` catalog — where hiding one user's dislike must never
-// affect another user's view of the same canonical listing — a genuine
-// hard delete of a user's own run-history row is safe: it can't touch
-// `jobs`, `match_scores`, `applications`, `analytics_daily`, or any other
-// user's data, since nothing else references it and it was never shared.
-// No new column, no soft-delete flag, no migration needed.
-//
-// Mirrors the existing DELETE /api/jobs/:id pattern exactly
-// (deleteMany scoped by both id AND userId, count===0 -> 404) so
-// ownership is enforced at the query itself — req.user.id comes from the
-// verified JWT (authMiddleware), never from anything the client sends.
-router.delete("/runs/:id", auth, async (req, res) => {
+// `scrape_runs` has no downstream foreign-key references (`jobs`,
+// `tracked_jobs`, `applications`, and `analytics_daily` never point to it),
+// so permanently deleting a run never deletes imported jobs or user data.
+router.delete("/runs/:id", auth, requireAdmin, async (req, res) => {
   try {
-    const result = await prisma.scrapeRun.deleteMany({
-      where: { id: Number(req.params.id), userId: req.user.id },
+    const data = await deleteDiscoveryRun({
+      runId: req.params.id,
+      userId: req.user.id,
+      isAdmin: req.user.role === "admin",
     });
-    if (result.count === 0) {
-      return res.status(404).json({ message: "Run not found" });
-    }
-    res.json({ message: "Run removed" });
+    res.json({ message: "Run removed", data });
   } catch (err) {
+    if (err instanceof DiscoveryRunActionError) {
+      return res.status(err.status).json({ message: err.message, code: err.code });
+    }
     res.status(500).json({ message: err.message });
   }
 });

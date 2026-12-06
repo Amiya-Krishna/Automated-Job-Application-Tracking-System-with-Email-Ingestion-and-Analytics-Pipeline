@@ -13,20 +13,30 @@ BigInt.prototype.toJSON = function () {
 };
 
 const prisma = require('./lib/prisma');
+const {
+  connectWithRetry,
+  withDbRetry,
+  checkDatabaseHealth,
+  sanitizeDbError,
+  disconnectPrisma,
+} = prisma;
 const { seedJobSources } = require('./services/seedSources');
 const auth = require('./middleware/authMiddleware');
 const requireAdmin = require('./middleware/requireAdmin');
 
-// Fail fast if Postgres isn't reachable, instead of discovering it on
-// the first request.
-prisma.$connect()
+// Connect with bounded backoff so Neon compute cold-starts / transient socket
+// resets do not fail startup on the first attempt, while keeping error logs secret-free.
+connectWithRetry({ maxRetries: 3, baseDelayMs: 750 })
   .then(() => console.log("Postgres connected"))
   .then(() => require("./lib/schemaCheck").warnIfSessionsTableMissing())
   .then(() => require("./lib/schemaCheck").warnIfAccountStatusMissing())
-  .then(() => seedJobSources())
+  .then(() => withDbRetry(() => seedJobSources(), { maxRetries: 2, operation: "seed_job_sources" }))
   .then(() => require("./services/adminBootstrap").ensureAdmins())
   .then(() => console.log("job_sources seeded (manual/linkedin/indeed/gmail/extension)"))
-  .catch((err) => console.error("Postgres connection error", err));
+  .catch((err) => {
+    const info = sanitizeDbError(err);
+    console.error(`[db-boot] Postgres connection failed code=${info.code || "unknown"} message=${info.message}`);
+  });
 
 const app = express();
 
@@ -143,6 +153,14 @@ app.get("/health", (req, res) => {
   res.json({ status: "ok" });
 });
 
+app.get("/health/db", async (req, res) => {
+  const database = await checkDatabaseHealth(prisma, { retry: true });
+  return res.status(database.ok ? 200 : 503).json({
+    status: database.ok ? "ok" : "degraded",
+    database,
+  });
+});
+
 // Catch-all JSON error handler. Without this, any thrown/next(err) error
 // (like the CORS rejection above, or anything else) falls through to
 // Express's default handler, which renders an HTML page — and any JSON
@@ -159,19 +177,35 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+let reminderTimer = null;
+let cleanupScheduler = null;
+let sessionPurgeTimer = null;
+
+const server = app.listen(PORT, () => {
   console.log(`Server Running on ${PORT}`);
   if (process.env.NODE_ENV === "production" && !process.env.JWT_SECRET) {
     console.error("JWT_SECRET is not set — authentication will fail.");
   }
   // In-process reminder scheduler (set REMINDERS_ENABLED=false to disable, e.g.
   // if you trigger POST /api/notifications/run-reminders from an external cron).
-  require("./services/reminderService").startReminderScheduler();
-  // In-process 30-day deleted-job cleanup scheduler (set DELETED_JOB_CLEANUP_ENABLED=false
+  reminderTimer = require("./services/reminderService").startReminderScheduler();
+  // In-process 30-day deleted-job & discovery-run cleanup scheduler (set DELETED_JOB_CLEANUP_ENABLED=false
   // if triggered externally via POST /api/jobs/cleanup-expired).
-  require("./services/deletedJobCleanupService").startDeletedJobCleanupScheduler();
-  const purge = setInterval(() => {
+  cleanupScheduler = require("./services/deletedJobCleanupService").startDeletedJobCleanupScheduler();
+  sessionPurgeTimer = setInterval(() => {
     require("./lib/sessions").purgeExpiredSessions().catch((e) => console.error("session purge failed:", e.message));
   }, 24 * 60 * 60 * 1000);
-  if (purge.unref) purge.unref();
+  if (sessionPurgeTimer.unref) sessionPurgeTimer.unref();
 });
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    if (reminderTimer) clearInterval(reminderTimer);
+    if (cleanupScheduler && typeof cleanupScheduler.stop === "function") cleanupScheduler.stop();
+    if (sessionPurgeTimer) clearInterval(sessionPurgeTimer);
+    server.close(async () => {
+      await disconnectPrisma();
+      process.exit(0);
+    });
+  });
+}

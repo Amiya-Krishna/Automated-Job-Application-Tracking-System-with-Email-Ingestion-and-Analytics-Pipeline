@@ -8,7 +8,7 @@ const {
   restoreSoftDeletedJob,
   permanentlyDeleteJob,
 } = require("../services/jobHistoryService");
-const { purgeExpiredDeletedJobs } = require("../services/deletedJobCleanupService");
+const { runScheduledCleanupPass } = require("../services/deletedJobCleanupService");
 
 function sendActionError(res, err) {
   if (err instanceof JobActionError) {
@@ -98,7 +98,7 @@ router.post("/bulk-delete", async (req, res) => {
 // POST /api/jobs/history/cleanup -> admin-only manual trigger for 30-day expired deletion cleanup
 router.post("/cleanup", requireAdmin, async (req, res) => {
   try {
-    const result = await purgeExpiredDeletedJobs();
+    const result = await runScheduledCleanupPass();
     if (!result.ok) {
       return res.status(500).json({ message: "Deleted job cleanup failed" });
     }
