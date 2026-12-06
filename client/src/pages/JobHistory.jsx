@@ -76,6 +76,19 @@ function formatDateTime(value) {
   });
 }
 
+function formatRetentionLabel(deletedAt, permanentDeleteAt) {
+  const deadline = permanentDeleteAt
+    ? new Date(permanentDeleteAt)
+    : deletedAt
+      ? new Date(new Date(deletedAt).getTime() + 30 * 24 * 60 * 60 * 1000)
+      : null;
+  if (!deadline || Number.isNaN(deadline.getTime())) return null;
+  const remainingDays = Math.max(0, Math.ceil((deadline.getTime() - Date.now()) / 86400000));
+  if (remainingDays === 0) return "Eligible for automatic deletion";
+  if (remainingDays === 1) return "Auto-deletes in 1 day";
+  return `Auto-deletes in ${remainingDays} days`;
+}
+
 function JobHistory() {
   const { isAdmin } = useAuth();
 
@@ -114,6 +127,9 @@ function JobHistory() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [restoringId, setRestoringId] = useState(null);
+  const [permanentDeleteTarget, setPermanentDeleteTarget] = useState(null);
+  const [permanentlyDeletingId, setPermanentlyDeletingId] = useState(null);
+  const [permanentDeleteError, setPermanentDeleteError] = useState("");
 
   // Admin audit log state
   const [auditLogs, setAuditLogs] = useState([]);
@@ -155,7 +171,7 @@ function JobHistory() {
       if (sVal) params.set("sourceType", sVal);
       if (isAdmin && oVal) params.set("ownerId", String(oVal));
       if (sortVal) params.set("sort", sortVal);
-      if (isAdmin && onlyDel) params.set("onlyDeleted", "true");
+      if (onlyDel) params.set("onlyDeleted", "true");
       params.set("page", String(pVal));
       params.set("pageSize", String(psVal));
       return params;
@@ -181,18 +197,22 @@ function JobHistory() {
       setMonthJobsCache({});
       setSelectedIds([]);
 
-      // Auto-expand newest (or first) year and month when nothing is persisted yet
+      // Auto-expand newest (or first) year and month when none of the visible groups are expanded yet
       if (nextFacets.years?.length > 0) {
         const firstYear = nextFacets.years[0];
         const firstMonth = firstYear.months?.[0];
-        setExpandedYears((prev) =>
-          Object.keys(prev).length === 0 ? { [firstYear.year]: true } : prev,
-        );
+        setExpandedYears((prev) => {
+          const anyVisibleYearOpen = nextFacets.years.some((y) => prev[y.year]);
+          return anyVisibleYearOpen ? prev : { ...prev, [firstYear.year]: true };
+        });
         if (firstMonth) {
           const mk = `${firstYear.year}-${firstMonth.month}`;
-          setExpandedMonths((prev) =>
-            Object.keys(prev).length === 0 ? { [mk]: true } : prev,
-          );
+          setExpandedMonths((prev) => {
+            const anyVisibleMonthOpen = nextFacets.years.some((y) =>
+              (y.months || []).some((m) => prev[`${y.year}-${m.month}`]),
+            );
+            return anyVisibleMonthOpen ? prev : { ...prev, [mk]: true };
+          });
         }
       }
     } catch (err) {
@@ -366,16 +386,37 @@ function JobHistory() {
   };
 
   const handleRestore = async (job) => {
-    if (!isAdmin || restoringId) return;
+    if (!job?.canRestore || restoringId || permanentlyDeletingId) return;
     setRestoringId(job.id);
     try {
       await api.post(`/jobs/history/${job.id}/restore`);
+      removeDeletedFromState([job.id]);
       toast.success(`Restored "${job.title}"`);
       loadHistory();
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to restore job");
     } finally {
       setRestoringId(null);
+    }
+  };
+
+  const handleConfirmPermanentDelete = async () => {
+    if (!permanentDeleteTarget || permanentlyDeletingId) return;
+    const target = permanentDeleteTarget;
+    setPermanentlyDeletingId(target.id);
+    setPermanentDeleteError("");
+    try {
+      await api.delete(`/jobs/history/${target.id}/permanent`);
+      removeDeletedFromState([target.id]);
+      toast.success(`Permanently deleted "${target.title}"`);
+      setPermanentDeleteTarget(null);
+      loadHistory();
+    } catch (err) {
+      const msg = err.response?.data?.message || "Failed to permanently delete job";
+      setPermanentDeleteError(msg);
+      toast.error(msg);
+    } finally {
+      setPermanentlyDeletingId(null);
     }
   };
 
@@ -415,7 +456,7 @@ function JobHistory() {
             <p className="mt-1 max-w-2xl text-sm text-slate-600 dark:text-slate-300">
               {isAdmin
                 ? "Chronological year-by-year and month-by-month archive of all platform jobs with moderation, recovery, and audit logging."
-                : "Browse jobs chronologically by creation year and month, search across your visible openings, and manage your own records."}
+                : "Browse jobs chronologically by creation year and month, search across your visible openings, and manage or recover your deleted records."}
             </p>
           </div>
 
@@ -441,12 +482,13 @@ function JobHistory() {
             <StatMini label={isAdmin ? "Private Jobs" : "My Personal"} value={stats.totalPrivateJobs} accent="text-violet-600 dark:text-violet-400" />
             <StatMini label="This Month" value={stats.jobsThisMonth} accent="text-emerald-600 dark:text-emerald-400" />
             <StatMini label="This Year" value={stats.jobsThisYear} />
-            {isAdmin && stats.deletedJobsCount != null && (
+            {stats.deletedJobsCount != null && (
               <button
                 type="button"
                 onClick={() => {
                   setTab(tab === "deleted" ? "active" : "deleted");
                   setPage(1);
+                  setSelectedIds([]);
                 }}
                 className="min-w-0 rounded-2xl border border-rose-200/80 bg-white p-3.5 text-left shadow-sm transition hover:border-rose-400 dark:border-rose-900/50 dark:bg-slate-900"
               >
@@ -457,34 +499,33 @@ function JobHistory() {
           </div>
         )}
 
-        {/* Admin Mode Switcher */}
-        {isAdmin && (
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Job history views">
-            {[
-              { id: "active", label: "Active History" },
-              { id: "deleted", label: `Deleted / Recovery (${stats?.deletedJobsCount ?? 0})` },
-              { id: "audit", label: "Deletion Audit Log" },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={tab === item.id}
-                onClick={() => {
-                  setTab(item.id);
-                  setPage(1);
-                }}
-                className={`min-h-10 rounded-xl px-4 py-2 text-xs font-bold transition ${
-                  tab === item.id
-                    ? "bg-slate-950 text-white dark:bg-cyan-600"
-                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        )}
+        {/* History / Deleted Jobs / Admin Audit Switcher */}
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Job history views">
+          {[
+            { id: "active", label: "Active History" },
+            { id: "deleted", label: `Deleted / Recovery (${stats?.deletedJobsCount ?? 0})` },
+            ...(isAdmin ? [{ id: "audit", label: "Deletion Audit Log" }] : []),
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => {
+                setTab(item.id);
+                setPage(1);
+                setSelectedIds([]);
+              }}
+              className={`min-h-10 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                tab === item.id
+                  ? "bg-slate-950 text-white dark:bg-cyan-600"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
 
         {tab === "audit" && isAdmin ? (
           <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -762,7 +803,9 @@ function JobHistory() {
                   hasActiveFilters
                     ? "No job records matched your active search or date filters."
                     : tab === "deleted"
-                      ? "Soft-deleted jobs will appear here so admins can review or restore them."
+                      ? isAdmin
+                        ? "Soft-deleted jobs will appear here for 30 days so admins can restore or permanently delete them."
+                        : "Your soft-deleted jobs will appear here for 30 days so you can restore or permanently delete them."
                       : "Jobs created or imported into the system will appear organized by year and month here."
                 }
                 actionLabel={hasActiveFilters ? "Reset Filters" : undefined}
@@ -919,6 +962,9 @@ function JobHistory() {
                                                 {tab === "deleted" && job.deletedAt && (
                                                   <p className="text-[11px] text-rose-600 dark:text-rose-400">
                                                     Deleted {formatCreationDate(job.deletedAt)}
+                                                    {formatRetentionLabel(job.deletedAt, job.permanentDeleteAt)
+                                                      ? ` · ${formatRetentionLabel(job.deletedAt, job.permanentDeleteAt)}`
+                                                      : ""}
                                                     {job.deletionReason ? ` · ${job.deletionReason}` : ""}
                                                   </p>
                                                 )}
@@ -938,7 +984,7 @@ function JobHistory() {
                                                   <span className="text-[11px] text-slate-400">Internal record</span>
                                                 )}
 
-                                                <div className="flex items-center gap-2">
+                                                <div className="flex flex-wrap items-center gap-2">
                                                   {tab === "active" && job.canDelete && (
                                                     <button
                                                       type="button"
@@ -954,15 +1000,32 @@ function JobHistory() {
                                                     </button>
                                                   )}
 
-                                                  {tab === "deleted" && job.canRestore && (
-                                                    <button
-                                                      type="button"
-                                                      disabled={restoringId === job.id}
-                                                      onClick={() => handleRestore(job)}
-                                                      className="min-h-8.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
-                                                    >
-                                                      {restoringId === job.id ? "Restoring…" : "Restore"}
-                                                    </button>
+                                                  {tab === "deleted" && (job.canRestore || job.canPermanentDelete) && (
+                                                    <>
+                                                      {job.canRestore && (
+                                                        <button
+                                                          type="button"
+                                                          disabled={Boolean(restoringId) || Boolean(permanentlyDeletingId)}
+                                                          onClick={() => handleRestore(job)}
+                                                          className="min-h-8.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                                        >
+                                                          {restoringId === job.id ? "Restoring…" : "Restore"}
+                                                        </button>
+                                                      )}
+                                                      {(job.canPermanentDelete ?? job.canRestore) && (
+                                                        <button
+                                                          type="button"
+                                                          disabled={Boolean(restoringId) || Boolean(permanentlyDeletingId)}
+                                                          onClick={() => {
+                                                            setPermanentDeleteError("");
+                                                            setPermanentDeleteTarget(job);
+                                                          }}
+                                                          className="min-h-8.5 rounded-xl border border-rose-300 bg-rose-600 px-3 py-1 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-700 dark:hover:bg-rose-600"
+                                                        >
+                                                          {permanentlyDeletingId === job.id ? "Deleting…" : "Permanent Delete"}
+                                                        </button>
+                                                      )}
+                                                    </>
                                                   )}
                                                 </div>
                                               </div>
@@ -1045,7 +1108,7 @@ function JobHistory() {
           </p>
         )}
         <p>
-          The job will no longer appear in active job listings or analytics.
+          The job will no longer appear in active job listings or analytics. Deleted jobs move to Deleted Jobs and are permanently deleted automatically after 30 days unless restored.
         </p>
         <div>
           <label
@@ -1064,6 +1127,33 @@ function JobHistory() {
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           />
         </div>
+      </ConfirmDialog>
+
+      {/* Permanent Delete Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(permanentDeleteTarget)}
+        title="Permanently delete this job?"
+        confirmLabel={permanentlyDeletingId ? "Deleting…" : "Permanent Delete"}
+        tone="danger"
+        busy={Boolean(permanentlyDeletingId)}
+        error={permanentDeleteError}
+        onConfirm={handleConfirmPermanentDelete}
+        onCancel={() => {
+          if (!permanentlyDeletingId) {
+            setPermanentDeleteTarget(null);
+            setPermanentDeleteError("");
+          }
+        }}
+      >
+        {permanentDeleteTarget && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800/60">
+            <p className="font-bold text-slate-900 dark:text-slate-100">{permanentDeleteTarget.title}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">{permanentDeleteTarget.company}</p>
+          </div>
+        )}
+        <p>
+          Are you sure you want to permanently delete this job? This action cannot be undone.
+        </p>
       </ConfirmDialog>
     </AppShell>
   );

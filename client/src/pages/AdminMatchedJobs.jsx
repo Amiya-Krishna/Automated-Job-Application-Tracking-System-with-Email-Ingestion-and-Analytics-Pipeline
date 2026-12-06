@@ -300,7 +300,7 @@ function AdminMatchedJobs() {
               <span className="text-xs text-slate-500 dark:text-slate-400">{deleteTarget.company}</span>
             </p>
             <p>
-              This job will no longer appear in active job listings or analytics. Administrators can restore deleted jobs later from Job History.
+              This job will no longer appear in active job listings or analytics. Administrators can restore or permanently delete it in Job History; otherwise it is permanently deleted automatically after 30 days.
             </p>
             <div>
               <label htmlFor="admin-delete-reason" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
