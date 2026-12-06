@@ -39,3 +39,20 @@ body {
 @media (max-width: 640px) { .tt-btn { min-height: 2.5rem; } }
 /* Inside table cells the actions stay on ONE line (the table scrolls instead of wrapping a button under the others). */
 td > .tt-actions { flex-wrap: nowrap; }
+
+/* Job Discovery Run Details: keep source cards constrained to their grid tracks
+   and wrap long Windows paths, URLs, stack traces, and unbroken strings cleanly. */
+.tt-discovery-card {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tt-discovery-error {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
