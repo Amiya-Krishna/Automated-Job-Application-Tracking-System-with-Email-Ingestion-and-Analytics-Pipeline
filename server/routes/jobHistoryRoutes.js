@@ -6,7 +6,9 @@ const {
   softDeleteJob,
   bulkSoftDeleteJobs,
   restoreSoftDeletedJob,
+  permanentlyDeleteJob,
 } = require("../services/jobHistoryService");
+const { purgeExpiredDeletedJobs } = require("../services/deletedJobCleanupService");
 
 function sendActionError(res, err) {
   if (err instanceof JobActionError) {
@@ -93,14 +95,40 @@ router.post("/bulk-delete", async (req, res) => {
   }
 });
 
-// POST /api/jobs/history/:id/restore -> admin-only recovery for soft-deleted jobs
-router.post("/:id/restore", requireAdmin, async (req, res) => {
+// POST /api/jobs/history/cleanup -> admin-only manual trigger for 30-day expired deletion cleanup
+router.post("/cleanup", requireAdmin, async (req, res) => {
+  try {
+    const result = await purgeExpiredDeletedJobs();
+    if (!result.ok) {
+      return res.status(500).json({ message: "Deleted job cleanup failed" });
+    }
+    res.json({ message: "Deleted job cleanup completed", data: result });
+  } catch (err) {
+    sendActionError(res, err);
+  }
+});
+
+// POST /api/jobs/history/:id/restore -> RBAC + ownership recovery for soft-deleted jobs
+router.post("/:id/restore", async (req, res) => {
   try {
     const data = await restoreSoftDeletedJob({
       jobId: req.params.id,
       actor: { id: req.user.id, role: req.user.role },
     });
     res.json({ message: "Job restored", data });
+  } catch (err) {
+    sendActionError(res, err);
+  }
+});
+
+// DELETE /api/jobs/history/:id/permanent -> strict RBAC + ownership permanent deletion from Deleted Jobs
+router.delete("/:id/permanent", async (req, res) => {
+  try {
+    const data = await permanentlyDeleteJob({
+      jobId: req.params.id,
+      actor: { id: req.user.id, role: req.user.role },
+    });
+    res.json({ message: "Job permanently deleted", data });
   } catch (err) {
     sendActionError(res, err);
   }

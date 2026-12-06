@@ -1,4 +1,5 @@
 const router = require("express").Router();
+const crypto = require("crypto");
 const auth = require("../middleware/authMiddleware");
 const prisma = require("../lib/prisma");
 const { bridgeTrackedJobToEngine } = require("../services/engineBridge");
@@ -7,9 +8,23 @@ const { normalizeJobUrl } = require("../services/jobUrl");
 const { resolveJobOwnership, isAdminRole, visibleJobsWhere } = require("../services/visibility");
 const { ensureCompany } = require("../services/companyService");
 const { logSystemActivity } = require("../services/systemActivityService");
-const { softDeleteJob, writeDeletionAudit, JobActionError } = require("../services/jobHistoryService");
+const { softDeleteJob, writeDeletionAudit, runInTx, JobActionError } = require("../services/jobHistoryService");
+const { purgeExpiredDeletedJobs } = require("../services/deletedJobCleanupService");
 
 router.use("/history", auth, require("./jobHistoryRoutes"));
+
+// Trigger for sleeping / serverless hosts: external scheduler calls this with x-cron-secret.
+router.post("/cleanup-expired", async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) return res.status(404).json({ message: "Not found" });
+  const given = String(req.header("x-cron-secret") || "");
+  const a = crypto.createHash("sha256").update(given).digest();
+  const b = crypto.createHash("sha256").update(secret).digest();
+  if (!crypto.timingSafeEqual(a, b)) return res.status(401).json({ message: "Unauthorized" });
+  const result = await purgeExpiredDeletedJobs();
+  if (!result.ok) return res.status(500).json({ message: "Deleted job cleanup failed" });
+  return res.json(result);
+});
 
 const TRACKED_STATUSES = [
   "Interested",
@@ -521,20 +536,20 @@ router.delete("/:id", auth, async (req, res) => {
         ? req.body.reason.trim().slice(0, 255)
         : null;
 
-      const updated = await prisma.trackedJob.updateMany({
-        where: { id, deletedAt: null },
-        data: { deletedAt: now, deletedBy: req.user.id, deletionReason: reason },
-      });
+      const softDeletedOk = await runInTx(prisma, async (tx) => {
+        const updated = await tx.trackedJob.updateMany({
+          where: { id, deletedAt: null },
+          data: { deletedAt: now, deletedBy: req.user.id, deletionReason: reason },
+        });
 
-      if (!updated || updated.count === 0) {
-        return res.status(404).json({ message: "Job not found or already deleted" });
-      }
+        if (!updated || updated.count === 0) {
+          return false;
+        }
 
-      // If this tracked job owned a private engine job, soft-delete that private engine row too
-      // (never touches GLOBAL admin-created jobs).
-      if (existing.engineJobId && prisma.jobs && typeof prisma.jobs.updateMany === "function") {
-        try {
-          await prisma.jobs.updateMany({
+        // If this tracked job owned a private engine job, soft-delete that private engine row too
+        // (never touches GLOBAL admin-created jobs).
+        if (existing.engineJobId && tx.jobs && typeof tx.jobs.updateMany === "function") {
+          await tx.jobs.updateMany({
             where: {
               id: existing.engineJobId,
               owner_user_id: existing.userId,
@@ -543,24 +558,28 @@ router.delete("/:id", auth, async (req, res) => {
             },
             data: { deleted_at: now, deleted_by: req.user.id, deletion_reason: reason },
           });
-        } catch (e) {
-          console.warn("[jobRoutes] private job soft-delete skipped:", e?.message);
         }
-      }
 
-      await writeDeletionAudit(prisma, {
-        jobId: existing.engineJobId || null,
-        trackedJobId: existing.id,
-        deletedByUserId: req.user.id,
-        deletedByRole: admin ? "ADMIN" : "USER",
-        deletionType: "SOFT_DELETE",
-        jobVisibility: "PRIVATE",
-        jobOwnerUserId: existing.userId,
-        jobTitle: existing.role ? String(existing.role).slice(0, 255) : null,
-        companyName: existing.company ? String(existing.company).slice(0, 255) : null,
-        reason,
-        deletedAt: now,
+        await writeDeletionAudit(tx, {
+          jobId: existing.engineJobId || null,
+          trackedJobId: existing.id,
+          deletedByUserId: req.user.id,
+          deletedByRole: admin ? "ADMIN" : "USER",
+          deletionType: "SOFT_DELETE",
+          jobVisibility: "PRIVATE",
+          jobOwnerUserId: existing.userId,
+          jobTitle: existing.role ? String(existing.role).slice(0, 255) : null,
+          companyName: existing.company ? String(existing.company).slice(0, 255) : null,
+          reason,
+          deletedAt: now,
+        });
+
+        return true;
       });
+
+      if (!softDeletedOk) {
+        return res.status(404).json({ message: "Job not found or already deleted" });
+      }
 
       return res.json({ message: "Job deleted", data: { id, softDeleted: true } });
     }
