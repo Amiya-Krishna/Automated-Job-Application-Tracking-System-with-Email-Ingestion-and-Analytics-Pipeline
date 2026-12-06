@@ -637,6 +637,239 @@ describe("Phases 4, 5, 6, 8 & 9: Job History Chronology, Filters, RBAC Delete & 
     expect(screen.getByText(/Reason: Expired/)).toBeTruthy();
   });
 
+  it("supports Permanent Delete beside Restore in BOTH Admin Panel and User Panel Deleted Jobs with confirmation, loading, error handling, and empty state", async () => {
+    // 1. User Panel Deleted Jobs: Restore & Permanent Delete
+    setRole("user");
+    let userDeleted = [
+      {
+        id: 201,
+        title: "My Deleted Backend Role",
+        company: "Stripe",
+        visibility: "PRIVATE",
+        createdByRole: "USER",
+        sourceType: "MANUAL",
+        createdAt: "2026-11-20T10:00:00Z",
+        deletedAt: "2026-12-01T10:00:00Z",
+        permanentDeleteAt: "2026-12-31T10:00:00Z",
+        deletionReason: "Applied elsewhere",
+        isOwner: true,
+        ownerLabel: "You",
+        canDelete: false,
+        canRestore: true,
+        canPermanentDelete: true,
+      },
+      {
+        id: 202,
+        title: "My Second Deleted Role",
+        company: "Linear",
+        visibility: "PRIVATE",
+        createdByRole: "USER",
+        sourceType: "EMAIL",
+        createdAt: "2026-11-10T10:00:00Z",
+        deletedAt: "2026-12-02T10:00:00Z",
+        permanentDeleteAt: "2027-01-01T10:00:00Z",
+        isOwner: true,
+        ownerLabel: "You",
+        canDelete: false,
+        canRestore: true,
+        canPermanentDelete: true,
+      },
+    ];
+
+    api.get.mockImplementation(async (url) => {
+      if (url.includes("onlyDeleted=true")) {
+        return {
+          data: {
+            ...buildHistoryPayload({
+              isAdmin: false,
+              jobs: userDeleted,
+              grouped: userDeleted.length
+                ? [{ year: 2026, totalCount: userDeleted.length, months: [{ month: 11, monthName: "November", totalCount: userDeleted.length, jobs: userDeleted }] }]
+                : [],
+              facetsYears: userDeleted.length
+                ? [{ year: 2026, count: userDeleted.length, months: [{ month: 11, monthName: "November", count: userDeleted.length }] }]
+                : [],
+              deletedJobsCount: userDeleted.length,
+            }),
+            stats: {
+              totalActiveJobs: 1,
+              totalGlobalJobs: 1,
+              totalPrivateJobs: 0,
+              jobsThisMonth: 1,
+              jobsThisYear: 1,
+              deletedJobsCount: userDeleted.length,
+            },
+            meta: { page: 1, pageSize: 25, total: userDeleted.length, totalPages: 1, sort: "newest", isAdmin: false, onlyDeleted: true },
+          },
+        };
+      }
+      return {
+        data: {
+          ...buildHistoryPayload({
+            isAdmin: false,
+            jobs: [userJobs[0]],
+            grouped: [{ year: 2026, totalCount: 1, months: [{ month: 12, monthName: "December", totalCount: 1, jobs: [userJobs[0]] }] }],
+            facetsYears: [{ year: 2026, count: 1, months: [{ month: 12, monthName: "December", count: 1 }] }],
+            deletedJobsCount: userDeleted.length,
+          }),
+          stats: {
+            totalActiveJobs: 1,
+            totalGlobalJobs: 1,
+            totalPrivateJobs: 0,
+            jobsThisMonth: 1,
+            jobsThisYear: 1,
+            deletedJobsCount: userDeleted.length,
+          },
+        },
+      };
+    });
+
+    api.post.mockImplementation(async (url) => {
+      if (url.endsWith("/restore")) {
+        const id = Number(url.split("/")[3]);
+        userDeleted = userDeleted.filter((j) => j.id !== id);
+        return { data: { message: "Job restored", data: { id, restored: true } } };
+      }
+      return { data: {} };
+    });
+
+    api.delete.mockImplementation(async (url) => {
+      if (url.endsWith("/permanent")) {
+        const id = Number(url.split("/")[3]);
+        userDeleted = userDeleted.filter((j) => j.id !== id);
+        return { data: { message: "Job permanently deleted", data: { id, permanentlyDeleted: true } } };
+      }
+      return { data: {} };
+    });
+
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<JobHistory />);
+
+    // User sees Deleted / Recovery tab (not Deletion Audit Log)
+    const deletedTab = await screen.findByRole("tab", { name: /Deleted \/ Recovery/i });
+    expect(screen.queryByRole("tab", { name: /Deletion Audit Log/i })).toBeNull();
+    await user.click(deletedTab);
+
+    await screen.findByText("My Deleted Backend Role");
+    expect(screen.getAllByRole("button", { name: "Restore" }).length).toBe(2);
+    expect(screen.getAllByRole("button", { name: "Permanent Delete" }).length).toBe(2);
+
+    // User restores first deleted job
+    await user.click(screen.getAllByRole("button", { name: "Restore" })[0]);
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/jobs/history/201/restore");
+    });
+    expect(toast.success).toHaveBeenCalledWith('Restored "My Deleted Backend Role"');
+    await waitFor(() => {
+      expect(screen.queryByText("My Deleted Backend Role")).toBeNull();
+    });
+
+    // User opens Permanent Delete confirmation dialog for second job, cancels first (no delete call)
+    await user.click(screen.getByRole("button", { name: "Permanent Delete" }));
+    const cancelPermDialog = await screen.findByRole("dialog");
+    expect(
+      within(cancelPermDialog).getByText("Are you sure you want to permanently delete this job? This action cannot be undone."),
+    ).toBeTruthy();
+    await user.click(within(cancelPermDialog).getByRole("button", { name: "Cancel" }));
+    expect(api.delete).not.toHaveBeenCalled();
+
+    // Re-open Permanent Delete confirmation dialog
+    await user.click(screen.getByRole("button", { name: "Permanent Delete" }));
+    const permDialog = await screen.findByRole("dialog");
+    expect(
+      within(permDialog).getByText("Are you sure you want to permanently delete this job? This action cannot be undone."),
+    ).toBeTruthy();
+
+    // Error handling keeps card intact and surfaces inline error
+    api.delete.mockRejectedValueOnce({ response: { data: { message: "Forbidden permanent delete" } } });
+    await user.click(within(permDialog).getByRole("button", { name: "Permanent Delete" }));
+    await within(permDialog).findByText("Forbidden permanent delete");
+    expect(screen.getAllByText("My Second Deleted Role").length).toBeGreaterThanOrEqual(2);
+
+    // Confirming succeeds, removes card, and shows empty state
+    await user.click(within(permDialog).getByRole("button", { name: "Permanent Delete" }));
+    await waitFor(() => {
+      expect(api.delete).toHaveBeenCalledWith("/jobs/history/202/permanent");
+    });
+    expect(toast.success).toHaveBeenCalledWith('Permanently deleted "My Second Deleted Role"');
+    await screen.findByText("No deleted jobs in archive");
+    unmount();
+
+    // 2. Admin Panel Deleted Jobs: Permanent Delete beside Restore across mobile & desktop widths
+    setRole("admin");
+    let adminDeleted = [
+      {
+        id: 301,
+        title: "Admin Global Archived Role",
+        company: "Vercel",
+        visibility: "GLOBAL",
+        createdByRole: "ADMIN",
+        sourceType: "DISCOVERY",
+        createdAt: "2026-10-05T10:00:00Z",
+        deletedAt: "2026-12-03T10:00:00Z",
+        permanentDeleteAt: "2027-01-02T10:00:00Z",
+        isOwner: true,
+        ownerLabel: "Admin / System",
+        canDelete: false,
+        canRestore: true,
+        canPermanentDelete: true,
+      },
+    ];
+    api.get.mockImplementation(async (url) => {
+      if (url.includes("onlyDeleted=true")) {
+        return {
+          data: {
+            ...buildHistoryPayload({
+              isAdmin: true,
+              jobs: adminDeleted,
+              grouped: adminDeleted.length
+                ? [{ year: 2026, totalCount: 1, months: [{ month: 10, monthName: "October", totalCount: 1, jobs: adminDeleted }] }]
+                : [],
+              facetsYears: adminDeleted.length
+                ? [{ year: 2026, count: 1, months: [{ month: 10, monthName: "October", count: 1 }] }]
+                : [],
+              deletedJobsCount: adminDeleted.length,
+            }),
+            meta: { page: 1, pageSize: 25, total: adminDeleted.length, totalPages: 1, sort: "newest", isAdmin: true, onlyDeleted: true },
+          },
+        };
+      }
+      return {
+        data: buildHistoryPayload({
+          isAdmin: true,
+          jobs: [],
+          grouped: [],
+          facetsYears: [],
+          deletedJobsCount: adminDeleted.length,
+        }),
+      };
+    });
+    api.delete.mockImplementation(async (url) => {
+      if (url.endsWith("/permanent")) {
+        const id = Number(url.split("/")[3]);
+        adminDeleted = adminDeleted.filter((j) => j.id !== id);
+        return { data: { message: "Job permanently deleted", data: { id, permanentlyDeleted: true } } };
+      }
+      return { data: {} };
+    });
+
+    renderWithProviders(<JobHistory />);
+    await user.click(await screen.findByRole("tab", { name: /Deleted \/ Recovery/i }));
+    await screen.findByText("Admin Global Archived Role");
+
+    const restoreBtn = screen.getByRole("button", { name: "Restore" });
+    const permBtn = screen.getByRole("button", { name: "Permanent Delete" });
+    expect(restoreBtn.parentElement).toBe(permBtn.parentElement);
+
+    await user.click(permBtn);
+    const adminPermDialog = await screen.findByRole("dialog");
+    await user.click(within(adminPermDialog).getByRole("button", { name: "Permanent Delete" }));
+    await waitFor(() => {
+      expect(api.delete).toHaveBeenCalledWith("/jobs/history/301/permanent");
+    });
+    await screen.findByText("No deleted jobs in archive");
+  });
+
   it("renders SavedJobs with canonical Tailwind v4 layout utilities across viewports and avoids legacy non-canonical classes", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");

@@ -47,6 +47,11 @@ function matchesCondition(row, where) {
         const norm = typeof val === "bigint" ? Number(val) : val;
         if (!list.includes(norm)) return false;
       }
+      if ("notIn" in v) {
+        const list = (v.notIn || []).map((x) => (typeof x === "bigint" ? Number(x) : x));
+        const norm = typeof val === "bigint" ? Number(val) : val;
+        if (list.includes(norm)) return false;
+      }
       if ("not" in v) {
         const rhs = typeof v.not === "bigint" ? Number(v.not) : v.not;
         const lhs = typeof val === "bigint" ? Number(val) : val;
@@ -334,6 +339,22 @@ function createStatefulDb() {
         }
         return { count };
       },
+      async deleteMany({ where } = {}) {
+        const removed = [];
+        T.jobs = T.jobs.filter((j) => {
+          if (matchesCondition(j, where)) {
+            removed.push(j.id);
+            return false;
+          }
+          return true;
+        });
+        if (removed.length) {
+          const removedSet = new Set(removed.map((id) => String(id)));
+          T.applications = T.applications.filter((a) => !removedSet.has(String(a.job_id)));
+          T.matchScores = T.matchScores.filter((m) => !removedSet.has(String(m.job_id)));
+        }
+        return { count: removed.length };
+      },
     },
     trackedJob: {
       async findFirst({ where } = {}) {
@@ -360,6 +381,11 @@ function createStatefulDb() {
           }
         }
         return { count };
+      },
+      async deleteMany({ where } = {}) {
+        const before = T.trackedJobs.length;
+        T.trackedJobs = T.trackedJobs.filter((t) => !matchesCondition(t, where));
+        return { count: before - T.trackedJobs.length };
       },
     },
     jobDeletionLog: {
@@ -612,6 +638,7 @@ test("1. Unauthenticated requests return 401 across history, deletion, recovery,
     ["DELETE", `/api/jobs/history/${jobAlicePrivate2026Nov.id}`],
     ["POST", "/api/jobs/history/bulk-delete"],
     ["POST", `/api/jobs/history/${jobAlicePrivate2026Nov.id}/restore`],
+    ["DELETE", `/api/jobs/history/${jobAlicePrivate2026Nov.id}/permanent`],
     ["DELETE", `/api/jobs/${aliceTrackedLinked.id}`],
     ["GET", "/api/admin/audit-logs/deletions"],
   ];
@@ -794,10 +821,9 @@ test("4. User can delete own Private & own User-created Global job; soft delete 
   assert.equal(delTrackedDup.status, 404);
 });
 
-test("5. Admin can soft-delete Global jobs & moderate User jobs, inspect audit logs, and restore soft-deleted jobs", async () => {
-  // Normal user denied audit logs and restore endpoints
+test("5. Admin and User can view scoped Deleted Jobs, restore authorized deleted jobs, permanently delete, and inspect audit logs", async () => {
+  // Normal user is still denied Admin deletion audit logs
   assert.equal((await apiCall("GET", "/api/admin/audit-logs/deletions", { token: aliceTok })).status, 403);
-  assert.equal((await apiCall("POST", `/api/jobs/history/${jobAlicePrivate2026Dec.id}/restore`, { token: aliceTok })).status, 403);
 
   // Admin soft-deletes Admin Global job (2025-03) and moderates Bob's Private job (2026-12)
   const delAdminGlobal = await apiCall("DELETE", `/api/jobs/history/${jobAdminGlobal2025Mar.id}`, {
@@ -812,6 +838,12 @@ test("5. Admin can soft-delete Global jobs & moderate User jobs, inspect audit l
   });
   assert.equal(delBobByAdmin.status, 200);
 
+  // Alice CANNOT restore or permanently delete Admin's global job or Bob's private job
+  assert.equal((await apiCall("POST", `/api/jobs/history/${jobAdminGlobal2025Mar.id}/restore`, { token: aliceTok })).status, 403);
+  assert.equal((await apiCall("POST", `/api/jobs/history/${jobBobPrivate2026Dec.id}/restore`, { token: aliceTok })).status, 403);
+  assert.equal((await apiCall("DELETE", `/api/jobs/history/${jobAdminGlobal2025Mar.id}/permanent`, { token: aliceTok })).status, 403);
+  assert.equal((await apiCall("DELETE", `/api/jobs/history/${jobBobPrivate2026Dec.id}/permanent`, { token: aliceTok })).status, 403);
+
   // Deleted job disappears from Admin catalog list as well
   const adminList = await apiCall("GET", "/api/admin/jobs", { token: adminTok });
   assert.equal(adminList.status, 200);
@@ -824,18 +856,38 @@ test("5. Admin can soft-delete Global jobs & moderate User jobs, inspect audit l
   const deletedArchive = await apiCall("GET", "/api/jobs/history?onlyDeleted=true", { token: adminTok });
   assert.equal(deletedArchive.status, 200);
   assert.ok(deletedArchive.body.data.some((j) => j.id === Number(jobAdminGlobal2025Mar.id)));
+  assert.ok(deletedArchive.body.data.every((j) => j.canRestore === true && j.canPermanentDelete === true));
 
-  // Normal user passing onlyDeleted=true NEVER sees deleted records
+  // Normal user passing onlyDeleted=true sees ONLY their own deleted jobs (never Admin global or Bob's private jobs)
   const userDeletedTry = await apiCall("GET", "/api/jobs/history?onlyDeleted=true", { token: aliceTok });
-  assert.equal(
-    userDeletedTry.body.data.every((j) => j.deletedAt === null),
-    true,
-  );
+  assert.equal(userDeletedTry.status, 200);
+  assert.ok(userDeletedTry.body.data.some((j) => j.id === Number(jobAlicePrivate2026Dec.id)));
+  assert.equal(userDeletedTry.body.data.every((j) => j.isOwner === true && j.canRestore === true && j.canPermanentDelete === true), true);
+  assert.equal(userDeletedTry.body.data.some((j) => j.id === Number(jobAdminGlobal2025Mar.id)), false);
+  assert.equal(userDeletedTry.body.data.some((j) => j.id === Number(jobBobPrivate2026Dec.id)), false);
+
+  // Alice CAN restore her own deleted private job (and its linked TrackedJob!)
+  const aliceRestoreOwn = await apiCall("POST", `/api/jobs/history/${jobAlicePrivate2026Dec.id}/restore`, {
+    token: aliceTok,
+  });
+  assert.equal(aliceRestoreOwn.status, 200);
+  assert.equal(aliceRestoreOwn.body.data.restored, true);
+  assert.equal(jobAlicePrivate2026Dec.deleted_at, null);
+  assert.equal(aliceTrackedLinked.deletedAt, null);
+
+  // Alice CAN permanently delete her own deleted job (jobAliceGlobalByUser)
+  const alicePermDel = await apiCall("DELETE", `/api/jobs/history/${jobAliceGlobalByUser.id}/permanent`, {
+    token: aliceTok,
+  });
+  assert.equal(alicePermDel.status, 200);
+  assert.equal(alicePermDel.body.data.permanentlyDeleted, true);
+  assert.equal(T.jobs.some((j) => Number(j.id) === Number(jobAliceGlobalByUser.id)), false);
 
   const auditRes = await apiCall("GET", "/api/admin/audit-logs/deletions", { token: adminTok });
   assert.equal(auditRes.status, 200);
   assert.ok(auditRes.body.data.length >= 4);
-  assert.equal(auditRes.body.data[0].reason, "Policy moderation");
+  assert.ok(auditRes.body.data.some((l) => l.reason === "Policy moderation"));
+  assert.ok(auditRes.body.data.some((l) => l.deletionType === "PERMANENT_DELETE"));
 
   // Admin restores jobAdminGlobal2025Mar
   const restoreRes = await apiCall("POST", `/api/jobs/history/${jobAdminGlobal2025Mar.id}/restore`, {
@@ -850,6 +902,14 @@ test("5. Admin can soft-delete Global jobs & moderate User jobs, inspect audit l
     token: adminTok,
   });
   assert.equal(restoreAgain.status, 409);
+
+  // Admin permanently deletes Bob's moderated deleted job
+  const adminPermDel = await apiCall("DELETE", `/api/jobs/history/${jobBobPrivate2026Dec.id}/permanent`, {
+    token: adminTok,
+  });
+  assert.equal(adminPermDel.status, 200);
+  assert.equal(adminPermDel.body.data.permanentlyDeleted, true);
+  assert.equal(T.jobs.some((j) => Number(j.id) === Number(jobBobPrivate2026Dec.id)), false);
 });
 
 test("6. Bulk delete enforces strict per-item ownership and returns 403 when all selected jobs are unauthorized", async () => {
