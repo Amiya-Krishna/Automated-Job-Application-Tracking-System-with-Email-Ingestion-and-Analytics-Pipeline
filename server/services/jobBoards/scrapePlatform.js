@@ -4,28 +4,25 @@
 //   2. run the shared list extractor in the page,
 //   3. optionally open each posting (bounded) to fill description / salary / skills.
 // Every step degrades gracefully: a blocked page returns a clear "blocked" error for
-// that board only, and a failed posting keeps the list-level data.
+// that board only, a navigation timeout/network failure raises a categorized error when
+// no listing URL succeeded, and a failed posting keeps the list-level data.
 const fs = require("fs");
 const path = require("path");
 const { PLATFORMS, searchUrls } = require("./platforms");
+const { parseSafeDate } = require("../textUtils");
+const {
+  BlockedError,
+  ScrapeError,
+  getScrapeTimeouts,
+  assertNotBlocked,
+  gotoWithStrategy,
+} = require("./browserUtils");
 
 const EXTRACTOR_SOURCE = fs.readFileSync(path.join(__dirname, "platformExtractors.js"), "utf8");
-const SELECTOR_WAIT_MS = () => Math.max(100, Number(process.env.SCRAPE_SELECTOR_WAIT_MS) || 15000);
-const DETAIL_LIMIT = () => Math.max(0, Number(process.env.SCRAPE_DETAIL_LIMIT ?? 15));
-const BLOCK_RE = /access denied|captcha|verify you are (?:a )?human|unusual traffic|are you a robot|just a moment|attention required|pardon our interruption|security check|datadome|akamai/i;
-
-class BlockedError extends Error {}
 
 async function loadExtractors(page) {
   // CDP evaluate of a string is not subject to the site's CSP (unlike a <script> tag)
   await page.evaluate(EXTRACTOR_SOURCE);
-}
-
-async function assertNotBlocked(page, label) {
-  const text = await page.evaluate(() => (document.body && document.body.innerText ? document.body.innerText.slice(0, 600) : "")).catch(() => "");
-  if (BLOCK_RE.test(text) || BLOCK_RE.test(await page.title().catch(() => ""))) {
-    throw new BlockedError(`${label} showed a bot-check / access wall, so no jobs could be read.`);
-  }
 }
 
 function mergeDetail(card, d) {
@@ -38,7 +35,7 @@ function mergeDetail(card, d) {
     description: d.descriptionStructured || d.description || card.description || "",
     salaryText: card.salaryText || d.salaryText || null,
     skills: (card.skills && card.skills.length ? card.skills : d.skills) || [],
-    postedAt: d.postedAt || undefined,
+    postedAt: parseSafeDate(d.postedAt) || parseSafeDate(card.postedAt) || undefined,
   };
 }
 
@@ -46,46 +43,73 @@ function makeScraper(name) {
   const { label, wait } = PLATFORMS[name];
 
   return async function scrape(query, context, { location, limit }) {
+    const { navigationTimeoutMs, selectorWaitMs, detailTimeoutMs, detailLimit } = getScrapeTimeouts();
     const page = await context.newPage();
     const jobs = [];
     const seen = new Set();
+    let hadSuccessfulPage = false;
+    let lastListingError = null;
+
     try {
       for (const url of searchUrls(name, { query, location })) {
         if (jobs.length >= limit) break;
         try {
-          await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+          const response = await gotoWithStrategy(page, url, { timeoutMs: navigationTimeoutMs, label });
+          await assertNotBlocked(page, label, response);
+          if (response && typeof response.status === "function" && response.status() >= 400) {
+            throw new ScrapeError(`${label} returned HTTP ${response.status()}`, "navigation");
+          }
+
+          await page.waitForSelector(wait, { timeout: selectorWaitMs }).catch(() => {});
+          // Re-check for delayed JS challenge / Cloudflare / login redirects after wait.
           await assertNotBlocked(page, label);
-          await page.waitForSelector(wait, { timeout: SELECTOR_WAIT_MS() }).catch(() => {});
+
           await loadExtractors(page);
           const cards = await page.evaluate(
             ([key, opts]) => TrackTrailPlatforms.extractList(key, document, location, opts),
             [name, { limit }],
           );
+          hadSuccessfulPage = true;
+
           for (const c of cards) {
             if (jobs.length >= limit) break;
             const k = c.externalJobId || c.sourceUrl;
             if (seen.has(k)) continue;
             seen.add(k);
-            jobs.push(c);
+            jobs.push({
+              ...c,
+              postedAt: parseSafeDate(c.postedAt) || undefined,
+            });
           }
         } catch (err) {
           if (err instanceof BlockedError && !jobs.length) throw err;
+          lastListingError = err;
           console.warn(`[scraper] ${label} listing ${url} failed: ${err.message}`);
         }
       }
+
       if (!jobs.length) {
-        console.warn(`[scraper] ${label} returned no postings - blocked, empty search, or the page layout changed.`);
+        if (!hadSuccessfulPage && lastListingError) {
+          throw lastListingError;
+        }
+        console.warn(`[scraper] ${label} returned 0 postings from loaded search page (empty search or layout change).`);
         return [];
       }
 
       // bounded, sequential detail pass (politeness + keeps runs short)
-      const detailMax = Math.min(DETAIL_LIMIT(), jobs.length);
+      const detailMax = Math.min(detailLimit, jobs.length);
       for (let i = 0; i < detailMax; i += 1) {
         try {
-          await page.goto(jobs[i].sourceUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
-          await assertNotBlocked(page, label);
+          const detailResp = await gotoWithStrategy(page, jobs[i].sourceUrl, {
+            timeoutMs: detailTimeoutMs,
+            label,
+          });
+          await assertNotBlocked(page, label, detailResp);
           await loadExtractors(page);
-          const detail = await page.evaluate((key) => TrackTrailPlatforms.extractDetail(key, document, location), name);
+          const detail = await page.evaluate(
+            (key) => TrackTrailPlatforms.extractDetail(key, document, location),
+            name,
+          );
           jobs[i] = mergeDetail(jobs[i], detail);
         } catch (err) {
           if (err instanceof BlockedError) break; // stop hammering a site that is blocking us

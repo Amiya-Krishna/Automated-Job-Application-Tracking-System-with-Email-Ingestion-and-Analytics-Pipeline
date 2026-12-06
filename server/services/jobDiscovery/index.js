@@ -1,12 +1,13 @@
 // Orchestrates the dashboard-triggered "discovery" run: calls each
-// requested source's adapter, and only ever ingests jobs an adapter
-// actually returned — never fabricates results. Adapters that can't
-// legitimately fetch anything (see adapters/linkedinJobsAdapter.js,
-// indeedJobsAdapter.js) report `unavailable`/`blocked`/`error` instead of
-// empty-but-successful, so the caller can show that honestly.
+// requested source's adapter, ingests real returned listings (never fabricates),
+// tracks per-source ingestion outcomes/categories honestly, emits structured
+// observability logs, and computes an accurate aggregate run status
+// (`succeeded` | `partial` | `blocked` | `failed`).
 
 const { Prisma } = require("@prisma/client");
 const prisma = require("../../lib/prisma");
+const { isTransientDbError, sanitizeDbError, withDbRetry } = prisma;
+const { logEvent, redactSecrets } = require("../../utils/structuredLog");
 const { ingestJob } = require("../ingestionService");
 const linkedin = require("../../adapters/linkedinJobsAdapter");
 const indeed = require("../../adapters/indeedJobsAdapter");
@@ -16,83 +17,151 @@ const internshala = require("../../adapters/internshalaJobsAdapter");
 const wellfound = require("../../adapters/wellfoundJobsAdapter");
 const unstop = require("../../adapters/unstopJobsAdapter");
 
-// remotive is a genuinely functional, no-auth provider (public API — see
-// adapters/remotiveJobsAdapter.js). linkedin/indeed remain registered so
-// the UI can still show their honest "unavailable" status until real
-// partner credentials exist — see those adapters for why.
 const ADAPTERS = { linkedin, indeed, remotive, naukri, internshala, wellfound, unstop };
 
-// A user can delete their own run history mid-flight
-// (`DELETE /api/scrape/runs/:id` — scrapeRoutes.js does a hard delete
-// with no check for a still-queued/active BullMQ job for that run, by
-// design: it's just history, not the shared jobs catalog, so there's
-// nothing unsafe about deleting it). That's a real, expected race, not
-// a bug to prevent — but it used to crash this function with an
-// uncaught Prisma P2025 ("Record to update not found") the moment
-// *either* of the two updates below ran after the row was gone, which
-// then propagated into scrapeWorker.js's own catch block, which tried
-// the SAME now-missing update a second time and threw again — two
-// crashes for one deleted row, with the second one masking whatever the
-// real discovery outcome (or lack of one) actually was.
-//
-// This wraps every `scrapeRun.update` so a missing row is treated as
-// "nothing left to report to," not a fatal error: log it plainly and
-// return `false` so the caller can stop doing further (wasted) work
-// instead of continuing to scrape providers for a run nobody will ever
-// see the result of.
-async function updateScrapeRunIfExists(scrapeRunId, data) {
-  try {
-    await prisma.scrapeRun.update({ where: { id: scrapeRunId }, data });
-    return true;
-  } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
-      console.warn(
-        `[jobDiscovery] scrapeRun ${scrapeRunId} no longer exists (likely deleted from history while ` +
-          `still in flight) — skipping this status update rather than crashing.`,
-      );
-      return false;
-    }
-    throw err;
+function classifyIngestError(err) {
+  if (!err) return "ingestion_failed";
+  const code = String(err.code || err?.meta?.code || "").toUpperCase();
+  const transient = typeof isTransientDbError === "function" ? isTransientDbError(err) : false;
+  if (transient || /^P[12]\d{3}$/.test(code) || /^[0-9A-Z]{5}$/.test(code)) {
+    return "database_error";
   }
+  if (/column .* is of type|invalid input syntax|prisma|postgres/i.test(String(err.message || ""))) {
+    return "database_error";
+  }
+  return "ingestion_failed";
 }
 
-async function runDiscovery({ scrapeRunId, query, location, sources, limit }) {
-  const runMeta = await prisma.scrapeRun.findUnique({ where: { id: scrapeRunId }, select: { userId: true } }).catch(() => null);
+function computeAggregateRunStatus(results) {
+  const entries = Object.values(results || {});
+  if (entries.length === 0) return "failed";
+
+  const allSucceeded = entries.every(
+    (r) => r.status === "ok" && (r.ingestFailedCount || 0) === 0,
+  );
+  if (allSucceeded) return "succeeded";
+
+  const allUnavailableOrBlocked = entries.every(
+    (r) => r.status === "unavailable" || r.status === "blocked",
+  );
+  if (allUnavailableOrBlocked) return "blocked";
+
+  const hasUsefulCompletion = entries.some(
+    (r) =>
+      (r.status === "ok" &&
+        (r.discoveredCount || r.found || 0) > 0 &&
+        (r.ingestFailedCount || 0) === 0) ||
+      (r.status === "partial" &&
+        ((r.importedCount || r.ingested || 0) > 0 || (r.duplicateCount || 0) > 0)),
+  );
+
+  return hasUsefulCompletion ? "partial" : "failed";
+}
+
+// Wraps `scrapeRun.update` so a missing row (user deleted run mid-flight)
+// is treated cleanly instead of crashing, with bounded retry on transient DB blips.
+async function updateScrapeRunIfExists(scrapeRunId, data, db = prisma) {
+  const exec = async () => {
+    try {
+      await db.scrapeRun.update({ where: { id: scrapeRunId }, data });
+      return true;
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
+        logEvent("warn", "jobDiscovery", "run_deleted_mid_flight", {
+          runId: scrapeRunId,
+          stage: "update_run",
+        });
+        return false;
+      }
+      throw err;
+    }
+  };
+  return typeof withDbRetry === "function"
+    ? withDbRetry(exec, { maxRetries: 2, baseDelayMs: 300, operation: "update_scrape_run" })
+    : exec();
+}
+
+async function runDiscovery(
+  { scrapeRunId, query, location, sources, limit, retryCount = 0 },
+  { db = prisma, adapters = ADAPTERS, ingestFn = ingestJob } = {},
+) {
+  const runStartedAt = Date.now();
+  const runMeta = await db.scrapeRun
+    .findUnique({ where: { id: scrapeRunId }, select: { userId: true } })
+    .catch(() => null);
   const adminUserId = runMeta?.userId || null;
 
-  const stillExists = await updateScrapeRunIfExists(scrapeRunId, {
-    status: "running",
-    startedAt: new Date(),
+  logEvent("info", "jobDiscovery", "run_start", {
+    runId: scrapeRunId,
+    query,
+    stage: "run_start",
+    sourcesCount: Array.isArray(sources) ? sources.length : 0,
+    retryCount,
   });
+
+  const stillExists = await updateScrapeRunIfExists(
+    scrapeRunId,
+    { status: "running", startedAt: new Date() },
+    db,
+  );
   if (!stillExists) {
     return { status: "abandoned", results: {} };
   }
 
   const results = {};
-  let anyOk = false;
-  let anyFailure = false;
 
-  for (const sourceName of sources) {
-    const adapter = ADAPTERS[sourceName];
+  for (const sourceName of sources || []) {
+    const sourceStartedAt = Date.now();
+    const adapter = adapters[sourceName];
     if (!adapter) {
       results[sourceName] = {
         status: "error",
+        errorCategory: "unknown_source",
         message: `No adapter registered for source "${sourceName}"`,
         found: 0,
         ingested: 0,
+        discoveredCount: 0,
+        importedCount: 0,
+        duplicateCount: 0,
+        ingestFailedCount: 0,
+        durationMs: Date.now() - sourceStartedAt,
+        retries: retryCount,
       };
-      anyFailure = true;
+      logEvent("warn", "jobDiscovery", "source_complete", {
+        runId: scrapeRunId,
+        source: sourceName,
+        query,
+        stage: "adapter_lookup",
+        durationMs: results[sourceName].durationMs,
+        discoveredCount: 0,
+        importedCount: 0,
+        failureCategory: "unknown_source",
+        retryCount,
+      });
       continue;
     }
 
     try {
-      const outcome = await adapter.discover({ query, location, limit });
-      const found = outcome.jobs?.length || 0;
-      let ingested = 0;
+      logEvent("info", "jobDiscovery", "source_start", {
+        runId: scrapeRunId,
+        source: sourceName,
+        query,
+        stage: "adapter_discover",
+        retryCount,
+      });
 
-      for (const job of outcome.jobs || []) {
+      const outcome = await adapter.discover({ query, location, limit });
+      const discoveredJobs = Array.isArray(outcome?.jobs) ? outcome.jobs : [];
+      const found = discoveredJobs.length;
+      let ingested = 0;
+      let duplicates = 0;
+      let ingestFailedCount = 0;
+      let firstIngestError = null;
+      let firstIngestCategory = null;
+
+      for (const job of discoveredJobs) {
         try {
-          const r = await ingestJob({
+          const r = await ingestFn({
             ...job,
             sourceName,
             createdByUserId: adminUserId,
@@ -102,53 +171,153 @@ async function runDiscovery({ scrapeRunId, query, location, sources, limit }) {
             platform: sourceName,
           });
           if (r.status === "new") ingested += 1;
+          else if (r.status === "duplicate") duplicates += 1;
         } catch (err) {
-          console.error(`[jobDiscovery] ingest failed for "${job.title}":`, err.message);
+          ingestFailedCount += 1;
+          const errInfo = typeof sanitizeDbError === "function"
+            ? sanitizeDbError(err)
+            : { message: redactSecrets(err?.message || String(err)) };
+          const category = classifyIngestError(err);
+          if (!firstIngestError) {
+            firstIngestError = errInfo.message;
+            firstIngestCategory = category;
+          }
+          logEvent("error", "jobDiscovery", "ingest_failed", {
+            runId: scrapeRunId,
+            source: sourceName,
+            query,
+            stage: "ingest",
+            failureCategory: category,
+            code: errInfo.code || null,
+            error: errInfo.message,
+            retryCount,
+          });
         }
       }
 
+      let sourceStatus = outcome?.status || "ok";
+      let errorCategory =
+        outcome?.errorCategory ||
+        (sourceStatus === "blocked"
+          ? "blocked"
+          : sourceStatus === "unavailable"
+            ? "unavailable"
+            : sourceStatus === "error"
+              ? "adapter_error"
+              : null);
+      let sourceMessage = outcome?.message ? redactSecrets(outcome.message) : null;
+
+      if (ingestFailedCount > 0) {
+        if (ingested === 0 && duplicates === 0) {
+          sourceStatus = "error";
+          errorCategory = firstIngestCategory || "ingestion_failed";
+          sourceMessage = `Discovered ${found} listing(s), but all ${ingestFailedCount} failed to save: ${firstIngestError}`;
+        } else {
+          sourceStatus = "partial";
+          errorCategory = firstIngestCategory || "partial_ingestion_failure";
+          sourceMessage = `Imported ${ingested} new (${duplicates} existing), while ${ingestFailedCount} of ${found} failed to save: ${firstIngestError}`;
+        }
+      }
+
+      const durationMs = Date.now() - sourceStartedAt;
       results[sourceName] = {
-        status: outcome.status,
-        message: outcome.message || null,
+        status: sourceStatus,
+        errorCategory,
+        message: sourceMessage,
         found,
         ingested,
+        discoveredCount: found,
+        importedCount: ingested,
+        duplicateCount: duplicates,
+        ingestFailedCount,
+        durationMs,
+        retries: retryCount,
       };
 
-      if (outcome.status === "ok") anyOk = true;
-      if (outcome.status === "error") anyFailure = true;
+      logEvent(sourceStatus === "error" ? "error" : sourceStatus === "ok" ? "info" : "warn", "jobDiscovery", "source_complete", {
+        runId: scrapeRunId,
+        source: sourceName,
+        query,
+        stage: "source_complete",
+        status: sourceStatus,
+        durationMs,
+        discoveredCount: found,
+        importedCount: ingested,
+        duplicateCount: duplicates,
+        ingestFailedCount,
+        failureCategory: errorCategory,
+        retryCount,
+      });
     } catch (err) {
+      const durationMs = Date.now() - sourceStartedAt;
+      const errInfo = typeof sanitizeDbError === "function"
+        ? sanitizeDbError(err)
+        : { message: redactSecrets(err?.message || String(err)) };
+      const errorCategory = classifyIngestError(err);
+
       results[sourceName] = {
         status: "error",
-        message: err.message,
+        errorCategory,
+        message: errInfo.message,
         found: 0,
         ingested: 0,
+        discoveredCount: 0,
+        importedCount: 0,
+        duplicateCount: 0,
+        ingestFailedCount: 0,
+        durationMs,
+        retries: retryCount,
       };
-      anyFailure = true;
+
+      logEvent("error", "jobDiscovery", "source_complete", {
+        runId: scrapeRunId,
+        source: sourceName,
+        query,
+        stage: "adapter_discover",
+        status: "error",
+        durationMs,
+        discoveredCount: 0,
+        importedCount: 0,
+        failureCategory: errorCategory,
+        error: errInfo.message,
+        retryCount,
+      });
     }
   }
 
-  // Overall run status: succeeded if at least one source returned real
-  // results, blocked if every requested source reported unavailable/
-  // blocked (nothing ingested, but not a bug), failed only on genuine
-  // adapter errors with nothing to show for it.
-  const allUnavailable = Object.values(results).every(
-    (r) => r.status === "unavailable" || r.status === "blocked",
-  );
-  const finalStatus = anyOk
-    ? "succeeded"
-    : allUnavailable
-      ? "blocked"
-      : anyFailure
-        ? "failed"
-        : "succeeded";
+  const finalStatus = computeAggregateRunStatus(results);
+  const totalDiscovered = Object.values(results).reduce((s, r) => s + (r.discoveredCount || 0), 0);
+  const totalImported = Object.values(results).reduce((s, r) => s + (r.importedCount || 0), 0);
+  const failureCategories = [...new Set(Object.values(results).map((r) => r.errorCategory).filter(Boolean))];
 
-  await updateScrapeRunIfExists(scrapeRunId, {
+  await updateScrapeRunIfExists(
+    scrapeRunId,
+    {
+      status: finalStatus,
+      results,
+      finishedAt: new Date(),
+    },
+    db,
+  );
+
+  logEvent(finalStatus === "failed" ? "error" : finalStatus === "succeeded" ? "info" : "warn", "jobDiscovery", "run_complete", {
+    runId: scrapeRunId,
+    query,
+    stage: "run_complete",
     status: finalStatus,
-    results,
-    finishedAt: new Date(),
+    durationMs: Date.now() - runStartedAt,
+    discoveredCount: totalDiscovered,
+    importedCount: totalImported,
+    failureCategory: failureCategories.join(",") || null,
+    retryCount,
   });
 
   return { status: finalStatus, results };
 }
 
-module.exports = { runDiscovery, ADAPTERS };
+module.exports = {
+  runDiscovery,
+  ADAPTERS,
+  computeAggregateRunStatus,
+  classifyIngestError,
+};

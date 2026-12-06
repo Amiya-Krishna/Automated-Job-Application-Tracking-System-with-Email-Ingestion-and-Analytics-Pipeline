@@ -2,50 +2,113 @@ const { Worker } = require("bullmq");
 const { Prisma } = require("@prisma/client");
 const { connection } = require("../queue");
 const prisma = require("../lib/prisma");
+const { withDbRetry, sanitizeDbError } = prisma;
+const { logEvent } = require("../utils/structuredLog");
 const { runDiscovery } = require("../services/jobDiscovery");
 
 const scrapeWorker = new Worker(
   "scrape",
   async (bullJob) => {
     const { scrapeRunId, query, location, sources, limit } = bullJob.data;
-    console.info(`[scrapeWorker] started run=${scrapeRunId} sources=${sources.join(",")}`);
+    const retryCount = bullJob.attemptsMade || 0;
+    const startedAt = Date.now();
+
+    logEvent("info", "scrapeWorker", "job_start", {
+      runId: scrapeRunId,
+      query,
+      stage: "worker_start",
+      sourcesCount: Array.isArray(sources) ? sources.length : 0,
+      retryCount,
+    });
 
     try {
-      const result = await runDiscovery({ scrapeRunId, query, location, sources, limit });
-      console.info(`[scrapeWorker] finished run=${scrapeRunId} status=${result.status}`);
+      const result = await runDiscovery({
+        scrapeRunId,
+        query,
+        location,
+        sources,
+        limit,
+        retryCount,
+      });
+
+      const discoveredCount = Object.values(result.results || {}).reduce(
+        (sum, r) => sum + (r?.discoveredCount ?? r?.found ?? 0),
+        0,
+      );
+      const importedCount = Object.values(result.results || {}).reduce(
+        (sum, r) => sum + (r?.importedCount ?? r?.ingested ?? 0),
+        0,
+      );
+
+      logEvent("info", "scrapeWorker", "job_finish", {
+        runId: scrapeRunId,
+        query,
+        stage: "worker_finish",
+        status: result.status,
+        durationMs: Date.now() - startedAt,
+        discoveredCount,
+        importedCount,
+        retryCount,
+      });
+
       return result;
     } catch (err) {
-      console.error(`[scrapeWorker] run=${scrapeRunId} crashed:`, err.message);
+      const info = typeof sanitizeDbError === "function"
+        ? sanitizeDbError(err)
+        : { code: null, message: err?.message || String(err) };
 
-      // Report the crash back onto the ScrapeRun row — but the row may
-      // no longer exist (the user can delete their own run history
-      // mid-flight via DELETE /api/scrape/runs/:id; see
-      // services/jobDiscovery/index.js's updateScrapeRunIfExists for the
-      // full explanation). This used to let a second, uncaught Prisma
-      // P2025 mask whatever `err` actually was. Now: try to record it,
-      // but if the row's gone, just log that plainly and move on — the
-      // BullMQ job still fails correctly below either way, via the
-      // original `err`, not a replacement one.
+      logEvent("error", "scrapeWorker", "job_crash", {
+        runId: scrapeRunId,
+        query,
+        stage: "worker_crash",
+        durationMs: Date.now() - startedAt,
+        failureCategory: "worker_crash",
+        code: info.code,
+        error: info.message,
+        retryCount,
+      });
+
       try {
-        await prisma.scrapeRun.update({
-          where: { id: scrapeRunId },
-          data: {
-            status: "failed",
-            results: { error: err.message },
-            finishedAt: new Date(),
-          },
-        });
+        const markFailed = () =>
+          prisma.scrapeRun.update({
+            where: { id: scrapeRunId },
+            data: {
+              status: "failed",
+              results: {
+                error: {
+                  status: "error",
+                  errorCategory: "worker_crash",
+                  message: info.message,
+                  found: 0,
+                  ingested: 0,
+                  discoveredCount: 0,
+                  importedCount: 0,
+                },
+              },
+              finishedAt: new Date(),
+            },
+          });
+
+        if (typeof withDbRetry === "function") {
+          await withDbRetry(markFailed, { maxRetries: 2, operation: "scrape_worker_mark_failed" });
+        } else {
+          await markFailed();
+        }
       } catch (updateErr) {
         if (updateErr instanceof Prisma.PrismaClientKnownRequestError && updateErr.code === "P2025") {
-          console.warn(
-            `[scrapeWorker] run=${scrapeRunId} was already deleted from history — ` +
-              `couldn't record the failure, but the original error is still reported below.`,
-          );
+          logEvent("warn", "scrapeWorker", "run_deleted_mid_flight", {
+            runId: scrapeRunId,
+            stage: "worker_crash",
+          });
         } else {
-          // A genuinely different failure while trying to report the
-          // first one (e.g. the database is down) — worth knowing about
-          // on its own, but still must not replace `err` below.
-          console.error(`[scrapeWorker] run=${scrapeRunId} also failed to record its failure:`, updateErr.message);
+          const uInfo = typeof sanitizeDbError === "function"
+            ? sanitizeDbError(updateErr)
+            : { message: updateErr?.message || String(updateErr) };
+          logEvent("error", "scrapeWorker", "record_failure_failed", {
+            runId: scrapeRunId,
+            stage: "worker_crash",
+            error: uInfo.message,
+          });
         }
       }
 
@@ -56,7 +119,15 @@ const scrapeWorker = new Worker(
 );
 
 scrapeWorker.on("failed", (job, err) => {
-  console.error(`[scrapeWorker] job=${job?.id} failed:`, err.message);
+  const info = typeof sanitizeDbError === "function"
+    ? sanitizeDbError(err)
+    : { message: err?.message || String(err) };
+  logEvent("error", "scrapeWorker", "bullmq_failed", {
+    jobId: job?.id || null,
+    runId: job?.data?.scrapeRunId || null,
+    retryCount: job?.attemptsMade || 0,
+    error: info.message,
+  });
 });
 
 module.exports = scrapeWorker;
