@@ -44,9 +44,11 @@ Migrations are additive and idempotent, so old and new API versions can overlap 
 - **Account actions**: block is the reversible first response to abuse; delete is permanent ([docs/11](11_Roles_Permissions_Platforms_and_Release_Notes.md)).
 - **Backups**: rely on the managed database's backups; account deletion is irreversible by design.
 
-## 5. Reminders and push
+## 5. Reminders, push, and 30-day deleted-job cleanup
 
 Reminders run via an in-process scheduler (`REMINDERS_ENABLED`, `REMINDER_INTERVAL_MINUTES`). On hosts that sleep when idle, set `REMINDERS_ENABLED=false`, set `CRON_SECRET`, and let `.github/workflows/reminders-cron.yml` call `POST /api/notifications/run-reminders` every 15 minutes (repository secrets `API_URL` and `CRON_SECRET`; the workflow skips itself when they are absent). Sends are exactly-once per user and reminder through a unique key, so two instances or overlapping runs cannot double-notify.
+
+Soft-deleted jobs are retained for **30 days** (`deleted_at <= current_utc_time - 30 days`) before automatic permanent deletion. The in-process scheduler (`server/services/deletedJobCleanupService.js`) runs shortly after boot and every 12 hours (`DELETED_JOB_CLEANUP_INTERVAL_HOURS`, opt out with `DELETED_JOB_CLEANUP_ENABLED=false`). On hosts that sleep when idle, set `DELETED_JOB_CLEANUP_ENABLED=false` and configure `API_URL` + `CRON_SECRET` so `.github/workflows/deleted-jobs-cleanup-cron.yml` calls `POST /api/jobs/cleanup-expired` daily at `02:00 UTC`. Row-level locking (`FOR UPDATE SKIP LOCKED`) and transactional compare-and-swap prevent overlapping runs or concurrent restore races.
 
 ## 6. CI/CD
 

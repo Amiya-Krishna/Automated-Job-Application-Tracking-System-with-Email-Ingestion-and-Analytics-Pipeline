@@ -1,0 +1,45 @@
+name: Deleted Jobs 30-Day Cleanup
+
+# Triggers the automated permanent deletion of soft-deleted jobs whose
+# `deleted_at` timestamp is 30 days or older (UTC). Useful on hosts that sleep
+# when idle (e.g. Render free tier), where the in-process scheduler may pause.
+#
+# Uses the same repository secrets as reminders-cron.yml:
+#   API_URL     e.g. https://your-api.onrender.com
+#   CRON_SECRET same value as server CRON_SECRET
+#
+# Automatically skips when secrets are not configured.
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  cleanup:
+    name: Purge deleted jobs older than 30 days
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Run 30-day deleted job cleanup
+        env:
+          API_URL: ${{ secrets.API_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$API_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "API_URL/CRON_SECRET not configured; skipping."
+            exit 0
+          fi
+
+          curl \
+            --fail \
+            --silent \
+            --show-error \
+            --max-time 120 \
+            --request POST \
+            --header "x-cron-secret: $CRON_SECRET" \
+            "$API_URL/api/jobs/cleanup-expired"

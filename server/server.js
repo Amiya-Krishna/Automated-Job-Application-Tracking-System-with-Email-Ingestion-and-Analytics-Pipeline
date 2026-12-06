@@ -167,6 +167,9 @@ app.listen(PORT, () => {
   // In-process reminder scheduler (set REMINDERS_ENABLED=false to disable, e.g.
   // if you trigger POST /api/notifications/run-reminders from an external cron).
   require("./services/reminderService").startReminderScheduler();
+  // In-process 30-day deleted-job cleanup scheduler (set DELETED_JOB_CLEANUP_ENABLED=false
+  // if triggered externally via POST /api/jobs/cleanup-expired).
+  require("./services/deletedJobCleanupService").startDeletedJobCleanupScheduler();
   const purge = setInterval(() => {
     require("./lib/sessions").purgeExpiredSessions().catch((e) => console.error("session purge failed:", e.message));
   }, 24 * 60 * 60 * 1000);
