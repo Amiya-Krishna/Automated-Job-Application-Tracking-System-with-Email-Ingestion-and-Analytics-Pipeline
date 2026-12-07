@@ -1044,4 +1044,152 @@ describe("Phases 4, 5, 6, 8 & 9: Job History Chronology, Filters, RBAC Delete & 
     // Empty Additional Information section MUST NOT render
     expect(within(dialog).queryByRole("region", { name: "Additional Information" })).toBeNull();
   });
+
+  it("renders Job History application deadlines deterministically across locales, supports legacy field aliases, and omits invalid deadlines", async () => {
+    setRole("user");
+    const origToLocaleDateString = Date.prototype.toLocaleDateString;
+    const localeSpy = vi.spyOn(Date.prototype, "toLocaleDateString").mockImplementation(function (locales, options) {
+      return origToLocaleDateString.call(this, locales ?? "en-US", options);
+    });
+
+    try {
+      const deadlineJobs = [
+        {
+          id: 601,
+          title: "Frontend Engineer",
+          company: "Vercel",
+          applicationDeadline: "2026-12-20T00:00:00Z",
+          visibility: "GLOBAL",
+          createdAt: "2026-12-06T10:00:00Z",
+          canDelete: false,
+          canRestore: false,
+        },
+        {
+          id: 602,
+          title: "Platform Engineer",
+          company: "Linear",
+          application_deadline: "2027-01-15T00:00:00Z",
+          visibility: "PRIVATE",
+          createdAt: "2026-12-05T10:00:00Z",
+          canDelete: true,
+          canRestore: false,
+        },
+        {
+          id: 603,
+          title: "AI Systems Engineer",
+          company: "Anthropic",
+          applicationDeadline: null,
+          structuredDetails: {
+            jobDetails: { applicationDeadline: "2027-02-05T00:00:00Z" },
+          },
+          visibility: "GLOBAL",
+          createdAt: "2026-12-04T10:00:00Z",
+          canDelete: false,
+          canRestore: false,
+        },
+        {
+          id: 604,
+          title: "Data Engineer",
+          company: "Databricks",
+          applicationDeadline: "not-a-date",
+          visibility: "PRIVATE",
+          createdAt: "2026-12-03T10:00:00Z",
+          canDelete: true,
+          canRestore: false,
+        },
+        {
+          id: 605,
+          title: "Security Engineer",
+          company: "Cloudflare",
+          applicationDeadline: "123",
+          visibility: "PRIVATE",
+          createdAt: "2026-12-02T10:00:00Z",
+          canDelete: true,
+          canRestore: false,
+        },
+      ];
+
+      api.get.mockImplementation(async (url) => {
+        if (url === "/engine/jobs/601") {
+          return {
+            data: {
+              data: {
+                id: 601,
+                title: "Frontend Engineer",
+                companies: { name: "Vercel" },
+                visibility: "GLOBAL",
+                applicationDeadline: "2026-12-20T00:00:00Z",
+                skills: ["React"],
+                structuredDetails: {
+                  requiredSkills: ["React"],
+                  jobDetails: { applicationDeadline: "2026-12-20T00:00:00Z" },
+                },
+                notes: [],
+                reminders: [],
+              },
+            },
+          };
+        }
+        if (url === "/engine/jobs/604") {
+          return {
+            data: {
+              data: {
+                id: 604,
+                title: "Data Engineer",
+                companies: { name: "Databricks" },
+                visibility: "PRIVATE",
+                applicationDeadline: "2026-02-31T00:00:00Z",
+                skills: ["SQL"],
+                structuredDetails: {
+                  requiredSkills: ["SQL"],
+                },
+                notes: [],
+                reminders: [],
+              },
+            },
+          };
+        }
+        return {
+          data: buildHistoryPayload({
+            isAdmin: false,
+            jobs: deadlineJobs,
+            grouped: [
+              {
+                year: 2026,
+                totalCount: deadlineJobs.length,
+                months: [{ month: 12, monthName: "December", totalCount: deadlineJobs.length, jobs: deadlineJobs }],
+              },
+            ],
+            facetsYears: [{ year: 2026, count: deadlineJobs.length, months: [{ month: 12, monthName: "December", count: deadlineJobs.length }] }],
+          }),
+        };
+      });
+
+      const user = userEvent.setup();
+      renderWithProviders(<JobHistory />);
+
+      await screen.findByText("Frontend Engineer");
+      expect(screen.getByText(/Application deadline: 20 December 2026/i)).toBeTruthy();
+      expect(screen.getByText(/Application deadline: 15 January 2027/i)).toBeTruthy();
+      expect(screen.getByText(/Application deadline: 5 February 2027/i)).toBeTruthy();
+      expect(screen.getAllByText(/Application deadline:/i)).toHaveLength(3);
+      expect(screen.queryByText(/Invalid Date/i)).toBeNull();
+      expect(screen.queryByText(/\bnull\b|\bundefined\b/i)).toBeNull();
+
+      // JobDetailModal renders identical DD Month YYYY deadline under en-US locale
+      await user.click(screen.getByRole("button", { name: "Frontend Engineer" }));
+      const validDialog = await screen.findByRole("dialog", { name: "Job details" });
+      expect(within(validDialog).getByText("Application Deadline")).toBeTruthy();
+      expect(within(validDialog).getByText("20 December 2026")).toBeTruthy();
+      await user.click(within(validDialog).getByRole("button", { name: "Close modal" }));
+
+      // JobDetailModal safely omits malformed/calendar-overflow deadline values
+      await user.click(screen.getByRole("button", { name: "Data Engineer" }));
+      const invalidDialog = await screen.findByRole("dialog", { name: "Job details" });
+      expect(within(invalidDialog).queryByText("Application Deadline")).toBeNull();
+      expect(within(invalidDialog).queryByText(/Invalid Date/i)).toBeNull();
+    } finally {
+      localeSpy.mockRestore();
+    }
+  });
 });

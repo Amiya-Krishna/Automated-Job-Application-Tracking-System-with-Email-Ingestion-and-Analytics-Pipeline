@@ -25,13 +25,7 @@ import { importGmailJob } from '@/services/gmail';
 import type { GmailOpportunity, GmailScanResult, GmailSyncStats } from '@/types/gmail';
 import { ApiError } from '@/types/api';
 import { parseJobEmail } from '@/utils/email-parser';
-
-function formatDeadline(value?: string | null): string | null {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-}
+import { formatApplicationDeadline } from '@/utils/format';
 
 export default function GmailIntegrationScreen() {
   const theme = useTheme();
@@ -328,7 +322,9 @@ export default function GmailIntegrationScreen() {
               .filter((v, idx, arr) => v && arr.findIndex((x) => x?.toLowerCase() === v.toLowerCase()) === idx)
               .join(' · ');
             const extUrl = opp.applyUrl || opp.originalUrl;
-            const deadline = formatDeadline(opp.applicationDeadline);
+            const deadline = formatApplicationDeadline(
+              opp.applicationDeadline || opp.structuredDetails?.jobDetails?.applicationDeadline,
+            );
             return (
               <ThemedView key={opp.id} type="backgroundElement" style={styles.card}>
                 <View style={styles.oppTopRow}>

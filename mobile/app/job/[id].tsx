@@ -22,7 +22,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { getGmailOpportunity, saveGmailOpportunity, trackGmailOpportunity } from '@/services/gmail';
 import { ApiError } from '@/types/api';
 import type { EngineJob, StructuredJobDetails } from '@/types/jobs';
-import { formatDate, formatPercent } from '@/utils/format';
+import { formatApplicationDeadline, formatDate, formatPercent } from '@/utils/format';
 
 function SkillChips({ label, skills, tone }: { label: string; skills: string[]; tone: 'tint' | 'textSecondary' }) {
   const theme = useTheme();
@@ -65,13 +65,6 @@ function BulletSection({ title, items }: { title: string; items: string[] }) {
       </View>
     </ThemedView>
   );
-}
-
-function formatDeadlineDisplay(value?: string | null): string | null {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
 export default function JobDetailScreen() {
@@ -185,7 +178,7 @@ export default function JobDetailScreen() {
   const additionalInformation = Array.isArray(sd.additionalInformation) ? sd.additionalInformation : [];
   const employmentType = jd.employmentType ?? job.employmentType ?? job.job_type ?? job.jobType ?? null;
   const levelText = jd.experienceLevel ?? job.experience_level ?? job.experienceLevel ?? null;
-  const deadlineText = formatDeadlineDisplay(job.applicationDeadline ?? jd.applicationDeadline);
+  const deadlineText = formatApplicationDeadline(job.applicationDeadline || jd.applicationDeadline);
   const overviewText = sd.overview || (!responsibilities.length && !qualifications.length ? job.description : null);
 
   const overviewMeta = [

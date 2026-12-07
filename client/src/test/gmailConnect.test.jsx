@@ -138,4 +138,48 @@ describe("web Gmail connect", () => {
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(api.post).toHaveBeenCalledWith("/gmail/opportunities/77/dismiss");
   });
+
+  it("formats Gmail opportunity deadlines consistently as DD Month YYYY in en-US locale and omits invalid dates", async () => {
+    const origToLocaleDateString = Date.prototype.toLocaleDateString;
+    const localeSpy = vi.spyOn(Date.prototype, "toLocaleDateString").mockImplementation(function (locales, options) {
+      return origToLocaleDateString.call(this, locales ?? "en-US", options);
+    });
+
+    try {
+      api.get.mockImplementation((path) => {
+        if (path === "/gmail/status") return Promise.resolve({ data: { connected: true } });
+        if (path === "/gmail/opportunities") {
+          return Promise.resolve({
+            data: {
+              data: [
+                {
+                  id: 88,
+                  title: "Product Intern",
+                  company: "Razorpay",
+                  applicationDeadline: "2026-12-20T00:00:00Z",
+                  status: "new",
+                },
+                {
+                  id: 89,
+                  title: "Design Intern",
+                  company: "Figma",
+                  applicationDeadline: "2026-02-31",
+                  status: "new",
+                },
+              ],
+            },
+          });
+        }
+        return Promise.resolve({ data: {} });
+      });
+
+      renderAt("/integrations");
+      await screen.findByText("Product Intern");
+      expect(screen.getByText(/Application deadline: 20 December 2026/i)).toBeTruthy();
+      expect(screen.getAllByText(/Application deadline:/i)).toHaveLength(1);
+      expect(screen.queryByText(/Invalid Date/i)).toBeNull();
+    } finally {
+      localeSpy.mockRestore();
+    }
+  });
 });

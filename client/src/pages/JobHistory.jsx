@@ -5,23 +5,9 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import JobDetailModal from "../components/JobDetailModal";
 import { EmptyState, ErrorState, LoadingSkeleton } from "../components/StateViews";
 import { useAuth } from "../context/AuthContext";
+import { formatApplicationDeadline, MONTH_NAMES } from "../utils/dates";
 import { safeWebUrl } from "../utils/links";
 import toast from "react-hot-toast";
-
-const MONTH_NAMES = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
 
 const SOURCE_LABELS = {
   MANUAL: "Manual",
@@ -74,18 +60,6 @@ function formatDateTime(value) {
     year: "numeric",
     hour: "numeric",
     minute: "2-digit",
-  });
-}
-
-function formatDeadlineDate(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString(undefined, {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
   });
 }
 
@@ -924,7 +898,11 @@ function JobHistory() {
                                           const subline = buildJobSubline(job);
                                           const compText = job.compensation || job.salaryText || null;
                                           const topSkills = Array.isArray(job.skills) ? job.skills.filter(Boolean).slice(0, 3) : [];
-                                          const deadlineText = formatDeadlineDate(job.applicationDeadline);
+                                          const deadlineText = formatApplicationDeadline(
+                                            job.applicationDeadline ||
+                                              job.application_deadline ||
+                                              job.structuredDetails?.jobDetails?.applicationDeadline,
+                                          );
                                           return (
                                             <article
                                               key={job.id}

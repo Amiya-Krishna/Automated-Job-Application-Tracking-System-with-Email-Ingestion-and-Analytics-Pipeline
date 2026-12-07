@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../api";
 import toast from "react-hot-toast";
+import { formatApplicationDeadline } from "../utils/dates";
 import { safeWebUrl } from "../utils/links";
 
 const APPLICATION_STATUSES = [
@@ -28,13 +29,6 @@ const REMINDER_TYPES = [
   { value: "assessment_deadline", label: "Assessment deadline" },
   { value: "application_deadline", label: "Application deadline" },
 ];
-
-function formatDetailDeadline(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-}
 
 function JobDetailModal({ jobId, initialOpportunity = null, onClose, onUpdated }) {
   const [detail, setDetail] = useState(null);
@@ -229,7 +223,9 @@ function JobDetailModal({ jobId, initialOpportunity = null, onClose, onUpdated }
   const compensation = sd.compensation || detail?.compensation || detail?.salary_text || null;
   const additionalInformation = Array.isArray(sd.additionalInformation) ? sd.additionalInformation : [];
   const overviewText = sd.overview || (!responsibilities.length && !qualifications.length ? detail?.description : null);
-  const deadlineFormatted = formatDetailDeadline(detail?.applicationDeadline || jd.applicationDeadline);
+  const deadlineFormatted = formatApplicationDeadline(
+    detail?.applicationDeadline || detail?.application_deadline || jd.applicationDeadline,
+  );
   const jobDetailsMeta = [
     { label: "Employment Type", value: jd.employmentType || detail?.employmentType || detail?.job_type },
     { label: "Experience Level", value: jd.experienceLevel || detail?.experience_level },

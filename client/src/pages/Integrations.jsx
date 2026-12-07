@@ -7,14 +7,8 @@ import { useAuth } from "../context/AuthContext";
 import toast from "react-hot-toast";
 import { parseJobEmail } from "../utils/emailParser";
 import { getAccessToken } from "../utils/auth";
+import { formatApplicationDeadline } from "../utils/dates";
 import { safeWebUrl } from "../utils/links";
-
-function formatDeadlineShort(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-}
 
 function Integrations() {
   const { isAdmin } = useAuth(false);
@@ -348,7 +342,11 @@ function Integrations() {
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {opportunities.map((opp) => {
                 const extUrl = safeWebUrl(opp.applyUrl || opp.originalUrl);
-                const deadline = formatDeadlineShort(opp.applicationDeadline);
+                const deadline = formatApplicationDeadline(
+                  opp.applicationDeadline ||
+                    opp.application_deadline ||
+                    opp.structuredDetails?.jobDetails?.applicationDeadline,
+                );
                 const sub = [opp.location, opp.workArrangement, opp.employmentType]
                   .filter((v, idx, arr) => v && arr.findIndex((x) => String(x).toLowerCase() === String(v).toLowerCase()) === idx)
                   .join(" · ");

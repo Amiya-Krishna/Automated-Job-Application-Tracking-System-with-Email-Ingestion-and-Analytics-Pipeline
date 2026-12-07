@@ -29,7 +29,7 @@ import {
 } from '@/hooks/use-job-history';
 import { useTheme } from '@/hooks/use-theme';
 import type { JobHistoryItem } from '@/services/jobHistory';
-import { formatDate } from '@/utils/format';
+import { formatApplicationDeadline, formatDate } from '@/utils/format';
 
 type SortOrder = 'newest' | 'oldest';
 type ArchiveMode = 'active' | 'deleted';
@@ -49,13 +49,6 @@ const VISIBILITY_OPTIONS: readonly { label: string; value: 'all' | 'GLOBAL' | 'P
   { label: 'Global', value: 'GLOBAL' },
   { label: 'Personal', value: 'PRIVATE' },
 ];
-
-function formatDeadlineShort(value?: string | null): string | null {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-}
 
 function buildMobileJobSubline(job: JobHistoryItem): string {
   const parts: string[] = [];
@@ -434,7 +427,9 @@ export default function JobHistoryScreen() {
                                     const subline = buildMobileJobSubline(job);
                                     const compText = job.compensation || job.salaryText;
                                     const topSkills = Array.isArray(job.skills) ? job.skills.filter(Boolean).slice(0, 3) : [];
-                                    const deadlineText = formatDeadlineShort(job.applicationDeadline);
+                                    const deadlineText = formatApplicationDeadline(
+                                      job.applicationDeadline || job.structuredDetails?.jobDetails?.applicationDeadline,
+                                    );
                                     return (
                                       <Card key={job.id} style={styles.jobCard} padding="three">
                                         <Pressable
