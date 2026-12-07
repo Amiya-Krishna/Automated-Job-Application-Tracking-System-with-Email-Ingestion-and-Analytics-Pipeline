@@ -928,4 +928,120 @@ describe("Phases 4, 5, 6, 8 & 9: Job History Chronology, Filters, RBAC Delete & 
       }
     }
   });
+
+  it("Task 1 & 2: User Job History cards omit internal provenance, render clean job fields safely, and JobDetailModal separates skills from perks/docs", async () => {
+    setRole("user");
+    const cleanUserJobs = [
+      {
+        id: 501,
+        title: "Software Engineer Intern",
+        company: "Razorpay",
+        location: "Bengaluru",
+        workArrangement: "Hybrid",
+        employmentType: "Internship",
+        compensation: "₹25,000/month",
+        skills: ["JavaScript", "React", "Node.js", "TypeScript"],
+        applicationDeadline: "2026-12-20T00:00:00Z",
+        visibility: "GLOBAL",
+        createdByRole: null,
+        sourceType: null,
+        ownerLabel: null,
+        createdAt: "2026-12-06T10:00:00Z",
+        canDelete: false,
+        canRestore: false,
+      },
+      {
+        id: 502,
+        title: "Backend Intern",
+        company: "Wispr Flow",
+        location: null,
+        workArrangement: null,
+        employmentType: null,
+        compensation: null,
+        skills: [],
+        applicationDeadline: null,
+        visibility: "PRIVATE",
+        createdByRole: null,
+        sourceType: null,
+        ownerLabel: null,
+        createdAt: "2026-12-05T10:00:00Z",
+        canDelete: true,
+        canRestore: false,
+      },
+    ];
+
+    api.get.mockImplementation(async (url) => {
+      if (url === "/engine/jobs/501") {
+        return {
+          data: {
+            data: {
+              id: 501,
+              title: "Software Engineer Intern",
+              companies: { name: "Razorpay" },
+              visibility: "GLOBAL",
+              skills: ["JavaScript", "React"],
+              structuredDetails: {
+                overview: "Work with the Checkout team.",
+                requiredSkills: ["JavaScript", "React"],
+                qualificationsAndEligibility: ["B.Tech in Computer Science"],
+                responsibilities: ["Build accessible React components"],
+                requiredDocuments: ["Resume required"],
+                benefitsAndPerks: ["Certificate provided", "Letter of recommendation provided"],
+                workArrangement: "Hybrid",
+                compensation: "₹25,000/month",
+                jobDetails: { employmentType: "Internship", openings: "3" },
+                additionalInformation: [],
+              },
+              notes: [],
+              reminders: [],
+            },
+          },
+        };
+      }
+      return {
+        data: buildHistoryPayload({
+          isAdmin: false,
+          jobs: cleanUserJobs,
+          grouped: [
+            {
+              year: 2026,
+              totalCount: 2,
+              months: [{ month: 12, monthName: "December", totalCount: 2, jobs: cleanUserJobs }],
+            },
+          ],
+          facetsYears: [{ year: 2026, count: 2, months: [{ month: 12, monthName: "December", count: 2 }] }],
+        }),
+      };
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<JobHistory />);
+
+    await screen.findByText("Software Engineer Intern");
+    expect(screen.getByText("Razorpay")).toBeTruthy();
+    expect(screen.getByText("Bengaluru · Hybrid · Internship")).toBeTruthy();
+    expect(screen.getByText("₹25,000/month")).toBeTruthy();
+    expect(screen.getByText(/JavaScript · React · Node\.js/)).toBeTruthy();
+    expect(screen.getByText(/Application deadline: 20 December 2026/i)).toBeTruthy();
+
+    // Missing fields are cleanly omitted without fake labels, null, undefined, or internal metadata
+    expect(screen.queryByText(/Admin \/ System/i)).toBeNull();
+    expect(screen.queryByText(/Source\/Owner/i)).toBeNull();
+    expect(screen.queryByText(/DISCOVERY/)).toBeNull();
+    expect(screen.queryByText("Global")).toBeNull();
+    expect(screen.queryByText(/Internal record/i)).toBeNull();
+    expect(screen.queryByText(/\bnull\b|\bundefined\b/i)).toBeNull();
+
+    // Open details modal and verify Task 2 separated sections
+    await user.click(screen.getByRole("button", { name: "Software Engineer Intern" }));
+    const dialog = await screen.findByRole("dialog", { name: "Job details" });
+    expect(within(dialog).getByRole("region", { name: "Required Skills" })).toBeTruthy();
+    expect(within(dialog).getByRole("region", { name: "Qualifications and Eligibility" })).toBeTruthy();
+    expect(within(dialog).getByRole("region", { name: "Required Documents" })).toBeTruthy();
+    expect(within(dialog).getByRole("region", { name: "Benefits and Perks" })).toBeTruthy();
+    expect(within(dialog).getByRole("region", { name: "Work Arrangement" })).toBeTruthy();
+    expect(within(dialog).getByRole("region", { name: "Compensation" })).toBeTruthy();
+    // Empty Additional Information section MUST NOT render
+    expect(within(dialog).queryByRole("region", { name: "Additional Information" })).toBeNull();
+  });
 });

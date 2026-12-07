@@ -67,6 +67,19 @@ test("Internshala: unpaid stipend is kept as stated; a missing stipend stays emp
   assert.equal(detect(none, INTERNSHALA_URL).d.salaryText, "");
 });
 
+test("Internshala: non-skill perks and work arrangement badges (Certificate, Letter of recommendation, Work from home) never enter skills", () => {
+  const html = `<!doctype html><html><body>
+    <div class="heading_4_5 profile">Software Engineering</div>
+    <div class="company_name"><a class="link_display_like_text">Wispr Flow</a></div>
+    <h3 class="skills_heading">Skill(s) required</h3>
+    <div class="round_tabs_container"><span class="round_tabs">JavaScript</span><span class="round_tabs">Node.js</span></div>
+    <h3>Perks</h3>
+    <div class="round_tabs_container"><span class="round_tabs">Certificate</span><span class="round_tabs">Letter of recommendation</span><span class="round_tabs">Work from home</span><span class="round_tabs">5 days a week</span></div>
+  </body></html>`;
+  const { d } = detect(html, INTERNSHALA_URL);
+  assert.deepEqual(d.skills, ["JavaScript", "Node.js"]);
+});
+
 const jsonLd = (obj) => `<script type="application/ld+json">${JSON.stringify(obj)}</script>`;
 const WELLFOUND_HTML = (url) => `<!doctype html><html><head><title>Senior Backend Engineer at Initech | Wellfound</title>${jsonLd({
   "@context": "https://schema.org", "@type": "JobPosting", title: "Senior Backend Engineer", url,

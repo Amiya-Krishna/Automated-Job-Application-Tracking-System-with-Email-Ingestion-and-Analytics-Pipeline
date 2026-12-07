@@ -65,4 +65,77 @@ describe("web Gmail connect", () => {
     expect(toast.error).toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
   });
+
+  it("Task 3: syncs Gmail opportunities and application updates cleanly with Save Job, View Job, Apply Now, and Dismiss actions", async () => {
+    api.get.mockImplementation((path) => {
+      if (path === "/gmail/status") return Promise.resolve({ data: { connected: true } });
+      if (path === "/gmail/opportunities") return Promise.resolve({ data: { data: [] } });
+      return Promise.resolve({ data: {} });
+    });
+    api.post.mockImplementation((path) => {
+      if (path === "/gmail/sync") {
+        return Promise.resolve({
+          data: {
+            status: "COMPLETED",
+            message: "Synced 14 emails: discovered 1 new job opportunity and 1 application status update.",
+            stats: { emailsScanned: 14, relevantEmailsFound: 2, newOpportunitiesCount: 1, applicationUpdatesCount: 1, duplicatesSkipped: 0 },
+            opportunities: [
+              {
+                id: 77,
+                title: "Frontend Developer Intern",
+                company: "Unstop",
+                location: "Remote",
+                workArrangement: "Remote",
+                employmentType: "Internship",
+                compensation: "₹15,000/month",
+                skills: ["React", "TypeScript"],
+                applyUrl: "https://unstop.com/internships/frontend-123",
+                sourceName: "Unstop",
+                status: "new",
+                structuredDetails: {
+                  requiredSkills: ["React", "TypeScript"],
+                  benefitsAndPerks: ["Certificate provided"],
+                },
+              },
+            ],
+            applicationUpdates: [
+              {
+                id: "msg-9",
+                messageId: "msg-9",
+                subject: "Interview invitation at Razorpay",
+                from: "hr@razorpay.com",
+                company: "Razorpay",
+                role: "Backend Engineer",
+                status: "Interview",
+              },
+            ],
+          },
+        });
+      }
+      if (path === "/gmail/opportunities/77/save") {
+        return Promise.resolve({ data: { opportunity: { id: 77, status: "saved", engineJobId: 900 }, jobId: 900 } });
+      }
+      if (path === "/gmail/opportunities/77/dismiss") {
+        return Promise.resolve({ data: { opportunity: { id: 77, status: "dismissed" } } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    const user = userEvent.setup();
+    renderAt("/integrations");
+    await user.click(await screen.findByRole("button", { name: "Scan inbox" }));
+
+    await screen.findByText("Frontend Developer Intern");
+    expect(screen.getByText("Interview invitation at Razorpay")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Apply Now/i }).getAttribute("href")).toBe(
+      "https://unstop.com/internships/frontend-123",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Save Job" }));
+    expect(api.post).toHaveBeenCalledWith("/gmail/opportunities/77/save");
+    await screen.findByText("Saved");
+
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(api.post).toHaveBeenCalledWith("/gmail/opportunities/77/dismiss");
+  });
 });

@@ -423,8 +423,18 @@ test('mobile Analytics, Admin badge removal, and Job History navigation invarian
   assert.doesNotMatch(adminJobsSrc, /pillText.*visibility/);
   const jobDetailSrc = read('app/job/[id].tsx');
   assert.match(jobDetailSrc, /!isAdmin/);
+  assert.match(jobDetailSrc, /Required Skills/);
+  assert.match(jobDetailSrc, /Qualifications and Eligibility/);
+  assert.match(jobDetailSrc, /Required Documents/);
+  assert.match(jobDetailSrc, /Benefits and Perks/);
+  assert.match(jobDetailSrc, /Work Arrangement/);
+  assert.match(jobDetailSrc, /Compensation/);
 
   assert.equal(fs.existsSync(path.join(root, 'app/(drawer)/job-history.tsx')), true);
+  const jobHistorySrc = read('app/(drawer)/job-history.tsx');
+  // Normal users never see Global/Personal badge or raw Admin / System provenance on job history cards
+  assert.doesNotMatch(jobHistorySrc, /!isAdmin[\s\S]{0,400}isPrivate \? 'Personal' : 'Global'/);
+  assert.match(jobHistorySrc, /Application deadline:/);
   const drawerLayout = read('app/(drawer)/_layout.tsx');
   assert.match(drawerLayout, /<Drawer\.Screen name="job-history"/);
   const drawerContent = read('components/drawer-content.tsx');

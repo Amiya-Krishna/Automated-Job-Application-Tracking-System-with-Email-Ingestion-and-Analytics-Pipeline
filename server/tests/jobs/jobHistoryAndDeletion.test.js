@@ -995,3 +995,49 @@ test("8. Prisma 5.22.0 CLI, Client, and schema datasource configuration remain a
   const schemaText = fs.readFileSync(path.join(serverRoot, "prisma", "schema.prisma"), "utf8");
   assert.match(schemaText, /datasource\s+db\s*\{[\s\S]*?provider\s*=\s*"postgresql"[\s\S]*?url\s*=\s*env\("DATABASE_URL"\)/);
 });
+
+test("9. Job History & Details redact internal provenance for ordinary users, preserve admin provenance, and reclassify polluted skills", async () => {
+  const polluted = add.job({
+    title: "Software Engineer Intern",
+    company: "Wispr Flow",
+    visibility: "GLOBAL",
+    created_by_role: "ADMIN",
+    owner_user_id: null,
+    created_by_user_id: admin.id,
+    source_type: "DISCOVERY",
+    created_at: new Date("2026-12-06T10:00:00Z"),
+  });
+  polluted.location = null;
+  polluted.remote_type = null;
+  polluted.skills = ["JavaScript", "React.js", "Certification", "Letter of recommendation", "Work from home"];
+  polluted.salary_text = "₹20,000/month";
+  polluted.job_type = "Internship";
+
+  // Ordinary user sees cleaned job info with internal provenance redacted
+  const userHist = await apiCall("GET", "/api/jobs/history", { token: aliceTok });
+  assert.equal(userHist.status, 200);
+  const userCard = userHist.body.data.find((j) => j.id === Number(polluted.id));
+  assert.ok(userCard);
+  assert.equal(userCard.sourceType, null);
+  assert.equal(userCard.ownerLabel, null);
+  assert.equal(userCard.createdByRole, null);
+  assert.deepEqual(userCard.skills, ["JavaScript", "React"]);
+  assert.equal(userCard.workArrangement, "Work from home");
+  assert.equal(userCard.compensation, "₹20,000/month");
+  assert.ok(userCard.structuredDetails.benefitsAndPerks.some((b) => /Certificate/i.test(b)));
+  assert.ok(userCard.structuredDetails.benefitsAndPerks.some((b) => /Letter of recommendation/i.test(b)));
+
+  // Engine job detail endpoint also exposes clean structuredDetails
+  const detailRes = await apiCall("GET", `/api/engine/jobs/${polluted.id}`, { token: aliceTok });
+  assert.equal(detailRes.status, 200);
+  assert.deepEqual(detailRes.body.data.skills, ["JavaScript", "React"]);
+  assert.equal(detailRes.body.data.structuredDetails.workArrangement, "Work from home");
+
+  // Admin still retains full internal provenance for administration & audits
+  const adminHist = await apiCall("GET", "/api/jobs/history", { token: adminTok });
+  assert.equal(adminHist.status, 200);
+  const adminCard = adminHist.body.data.find((j) => j.id === Number(polluted.id));
+  assert.equal(adminCard.sourceType, "DISCOVERY");
+  assert.equal(adminCard.ownerLabel, "Admin / System");
+  assert.equal(adminCard.createdByRole, "ADMIN");
+});
