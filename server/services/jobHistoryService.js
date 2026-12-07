@@ -1,6 +1,7 @@
 const prisma = require("../lib/prisma");
 const { isAdminRole, VISIBILITY, CREATOR_ROLE } = require("./visibility");
 const { logSystemActivity } = require("./systemActivityService");
+const { classifyJobInformation } = require("./jobClassifier");
 
 const MONTH_NAMES = [
   "January",
@@ -223,19 +224,37 @@ function serializeHistoryJob(job, actor, isAdmin) {
       Number(job.created_by_user_id) === Number(actor.id) &&
       createdByRole === CREATOR_ROLE.USER);
 
-  return {
+  const companyName = job.companies?.name || job.company || "Unknown company";
+  const classified = classifyJobInformation({
+    title: job.title,
+    company: companyName,
+    location: job.location,
+    remoteType: job.remote_type,
+    salaryText: job.salary_text,
+    jobType: job.job_type,
+    experienceLevel: job.experience_level,
+    skills: job.skills,
+    description: job.description,
+    structuredDetails: job.structured_details,
+    applicationDeadline: job.application_deadline,
+  });
+
+  const base = {
     id: Number(job.id),
     title: job.title,
-    company: job.companies?.name || job.company || "Unknown company",
+    company: companyName,
     location: job.location || null,
-    remoteType: job.remote_type || null,
-    experienceLevel: job.experience_level || null,
-    jobType: job.job_type || null,
-    salaryText: job.salary_text || null,
+    remoteType: job.remote_type || classified.workArrangement || null,
+    workArrangement: classified.workArrangement || null,
+    experienceLevel: job.experience_level || classified.experienceLevel || null,
+    jobType: job.job_type || classified.employmentType || null,
+    employmentType: classified.employmentType || job.job_type || null,
+    salaryText: job.salary_text || classified.compensation || null,
+    compensation: classified.compensation || job.salary_text || null,
+    skills: classified.skills,
+    applicationDeadline: classified.applicationDeadline,
+    structuredDetails: classified.structuredDetails,
     visibility,
-    createdByRole,
-    sourceType: job.source_type || "DISCOVERY",
-    sourceName: job.job_sources?.name || null,
     platform: job.platform || null,
     sourceUrl: job.source_url || null,
     status: job.status || "new",
@@ -245,12 +264,17 @@ function serializeHistoryJob(job, actor, isAdmin) {
     permanentDeleteAt: job.deleted_at ? getRetentionDeadline(job.deleted_at) : null,
     deletionReason: isAdmin || canDeleteJob(actor, job) ? job.deletion_reason || null : null,
     isOwner,
-    ownerLabel:
-      visibility === VISIBILITY.GLOBAL && createdByRole === CREATOR_ROLE.ADMIN
+    // Keep internal provenance strictly for Admin dashboards/audits, never user-facing discovery cards.
+    createdByRole: isAdmin ? createdByRole : null,
+    sourceType: isAdmin ? job.source_type || "DISCOVERY" : null,
+    sourceName: isAdmin ? job.job_sources?.name || null : null,
+    ownerLabel: isAdmin
+      ? visibility === VISIBILITY.GLOBAL && createdByRole === CREATOR_ROLE.ADMIN
         ? "Admin / System"
         : isOwner
           ? "You"
-          : job.owner?.name || job.createdBy?.name || "User",
+          : job.owner?.name || job.createdBy?.name || "User"
+      : null,
     owner: isAdmin && job.owner
       ? { id: job.owner.id, name: job.owner.name, email: job.owner.email }
       : null,
@@ -261,6 +285,8 @@ function serializeHistoryJob(job, actor, isAdmin) {
     canRestore: Boolean(job.deleted_at) && canDeleteJob(actor, job),
     canPermanentDelete: Boolean(job.deleted_at) && canDeleteJob(actor, job),
   };
+
+  return base;
 }
 
 function groupSerializedJobs(jobs, facetsYears, sort = "newest") {

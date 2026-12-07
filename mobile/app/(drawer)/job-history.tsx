@@ -50,6 +50,24 @@ const VISIBILITY_OPTIONS: readonly { label: string; value: 'all' | 'GLOBAL' | 'P
   { label: 'Personal', value: 'PRIVATE' },
 ];
 
+function formatDeadlineShort(value?: string | null): string | null {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+function buildMobileJobSubline(job: JobHistoryItem): string {
+  const parts: string[] = [];
+  const loc = typeof job.location === 'string' ? job.location.trim() : '';
+  const work = typeof (job.workArrangement || job.remoteType) === 'string' ? (job.workArrangement || job.remoteType || '').trim() : '';
+  const emp = typeof (job.employmentType || job.jobType) === 'string' ? (job.employmentType || job.jobType || '').trim() : '';
+  if (loc) parts.push(loc);
+  if (work && (!loc || !loc.toLowerCase().includes(work.toLowerCase()))) parts.push(work);
+  if (emp && !parts.some((p) => p.toLowerCase().includes(emp.toLowerCase()))) parts.push(emp);
+  return parts.join(' · ');
+}
+
 export default function JobHistoryScreen() {
   const theme = useTheme();
   const { isAdmin } = useAuth();
@@ -413,7 +431,10 @@ export default function JobHistoryScreen() {
                                 <View style={styles.jobsList}>
                                   {monthGroup.jobs.map((job) => {
                                     const isBusy = busyJobId === job.id;
-                                    const isPrivate = job.visibility === 'PRIVATE';
+                                    const subline = buildMobileJobSubline(job);
+                                    const compText = job.compensation || job.salaryText;
+                                    const topSkills = Array.isArray(job.skills) ? job.skills.filter(Boolean).slice(0, 3) : [];
+                                    const deadlineText = formatDeadlineShort(job.applicationDeadline);
                                     return (
                                       <Card key={job.id} style={styles.jobCard} padding="three">
                                         <Pressable
@@ -424,43 +445,63 @@ export default function JobHistoryScreen() {
                                               <ThemedText type="headline" numberOfLines={2}>
                                                 {job.title}
                                               </ThemedText>
-                                              <ThemedText type="small" themeColor="textSecondary" numberOfLines={1}>
+                                              <ThemedText type="smallBold" themeColor="textSecondary" numberOfLines={2}>
                                                 {job.company}
-                                                {job.location ? ` · ${job.location}` : ''}
                                               </ThemedText>
+                                              {subline ? (
+                                                <ThemedText type="caption" themeColor="textSecondary" numberOfLines={1}>
+                                                  {subline}
+                                                </ThemedText>
+                                              ) : null}
                                             </View>
-                                            {!isAdmin ? (
+                                            {isAdmin && job.visibility ? (
                                               <View
                                                 style={[
                                                   styles.visPill,
-                                                  {
-                                                    backgroundColor: isPrivate
-                                                      ? theme.accentSoft
-                                                      : theme.backgroundSelected,
-                                                  },
+                                                  { backgroundColor: theme.backgroundSelected },
                                                 ]}>
-                                                <ThemedText
-                                                  type="caption"
-                                                  style={{
-                                                    color: isPrivate ? theme.accent : theme.tint,
-                                                  }}>
-                                                  {isPrivate ? 'Personal' : 'Global'}
+                                                <ThemedText type="caption" themeColor="tint">
+                                                  {job.visibility}
                                                 </ThemedText>
                                               </View>
                                             ) : null}
                                           </View>
 
-                                          <View style={styles.metaRow}>
-                                            <ThemedText type="caption" themeColor="textSecondary">
-                                              Created {formatDate(job.createdAt)}
+                                          {compText ? (
+                                            <ThemedText type="smallBold" themeColor="tint">
+                                              {compText}
                                             </ThemedText>
-                                            <ThemedText type="caption" themeColor="textSecondary">
-                                              • {job.sourceType}
+                                          ) : null}
+
+                                          {topSkills.length > 0 ? (
+                                            <ThemedText type="caption" themeColor="textSecondary" numberOfLines={2}>
+                                              Skills: {topSkills.join(' · ')}
                                             </ThemedText>
+                                          ) : null}
+
+                                          {deadlineText ? (
                                             <ThemedText type="caption" themeColor="textSecondary">
-                                              • {job.ownerLabel}
+                                              Application deadline: {deadlineText}
                                             </ThemedText>
-                                          </View>
+                                          ) : null}
+
+                                          {isAdmin ? (
+                                            <View style={styles.metaRow}>
+                                              <ThemedText type="caption" themeColor="textSecondary">
+                                                Created {formatDate(job.createdAt)}
+                                              </ThemedText>
+                                              {job.sourceType ? (
+                                                <ThemedText type="caption" themeColor="textSecondary">
+                                                  • {job.sourceType}
+                                                </ThemedText>
+                                              ) : null}
+                                              {job.ownerLabel ? (
+                                                <ThemedText type="caption" themeColor="textSecondary">
+                                                  • {job.ownerLabel}
+                                                </ThemedText>
+                                              ) : null}
+                                            </View>
+                                          ) : null}
                                         </Pressable>
 
                                         {job.canDelete || job.canRestore ? (

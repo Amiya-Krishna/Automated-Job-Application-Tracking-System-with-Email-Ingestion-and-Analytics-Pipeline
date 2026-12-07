@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../api";
 import AppShell from "../components/AppShell";
 import ConfirmDialog from "../components/ConfirmDialog";
+import JobDetailModal from "../components/JobDetailModal";
 import { EmptyState, ErrorState, LoadingSkeleton } from "../components/StateViews";
 import { useAuth } from "../context/AuthContext";
 import { safeWebUrl } from "../utils/links";
@@ -76,6 +77,29 @@ function formatDateTime(value) {
   });
 }
 
+function formatDeadlineDate(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function buildJobSubline(job) {
+  const parts = [];
+  const loc = typeof job.location === "string" ? job.location.trim() : "";
+  const work = typeof (job.workArrangement || job.remoteType) === "string" ? (job.workArrangement || job.remoteType).trim() : "";
+  const emp = typeof (job.employmentType || job.jobType) === "string" ? (job.employmentType || job.jobType).trim() : "";
+  if (loc) parts.push(loc);
+  if (work && (!loc || !loc.toLowerCase().includes(work.toLowerCase()))) parts.push(work);
+  if (emp && (!parts.some((p) => p.toLowerCase().includes(emp.toLowerCase())))) parts.push(emp);
+  return parts.join(" · ");
+}
+
 function formatRetentionLabel(deletedAt, permanentDeleteAt) {
   const deadline = permanentDeleteAt
     ? new Date(permanentDeleteAt)
@@ -105,6 +129,7 @@ function JobHistory() {
   const [ownerFilter, setOwnerFilter] = useState("");
   const [sort, setSort] = useState("newest");
   const [page, setPage] = useState(1);
+  const [selectedJobId, setSelectedJobId] = useState(null);
 
   // Main API payload
   const [jobs, setJobs] = useState([]);
@@ -893,10 +918,13 @@ function JobHistory() {
                                     ) : (
                                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                                         {monthJobs.map((job) => {
-                                          const url = safeWebUrl(job.sourceUrl);
+                                          const url = safeWebUrl(job.sourceUrl || job.applyUrl);
                                           const checked = selectedIds.includes(job.id);
                                           const srcLabel = SOURCE_LABELS[job.sourceType] || job.sourceName || "Discovery";
-                                          const isGlobal = job.visibility === "GLOBAL";
+                                          const subline = buildJobSubline(job);
+                                          const compText = job.compensation || job.salaryText || null;
+                                          const topSkills = Array.isArray(job.skills) ? job.skills.filter(Boolean).slice(0, 3) : [];
+                                          const deadlineText = formatDeadlineDate(job.applicationDeadline);
                                           return (
                                             <article
                                               key={job.id}
@@ -915,49 +943,69 @@ function JobHistory() {
                                                       />
                                                     )}
                                                     <div className="min-w-0">
-                                                      <h3 className="wrap-break-word text-sm font-bold text-slate-900 dark:text-slate-100">
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => setSelectedJobId(job.id)}
+                                                        className="wrap-break-word text-left text-sm font-bold text-slate-900 hover:text-cyan-700 dark:text-slate-100 dark:hover:text-cyan-300"
+                                                      >
                                                         {job.title}
-                                                      </h3>
+                                                      </button>
                                                       <p className="truncate text-xs font-semibold text-slate-600 dark:text-slate-300">
                                                         {job.company}
-                                                        {job.location ? ` · ${job.location}` : ""}
                                                       </p>
+                                                      {subline && (
+                                                        <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                                                          {subline}
+                                                        </p>
+                                                      )}
                                                     </div>
                                                   </div>
-
-                                                  {!isAdmin && (
-                                                    <span
-                                                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                                        isGlobal
-                                                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                                                          : "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300"
-                                                      }`}
-                                                    >
-                                                      {isGlobal ? "Global" : "Personal"}
-                                                    </span>
-                                                  )}
                                                 </div>
 
-                                                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                                  <span className="rounded-full bg-white px-2 py-0.5 font-semibold text-slate-700 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700">
-                                                    {srcLabel}
-                                                  </span>
-                                                  {job.platform && (
-                                                    <span className="rounded-full bg-sky-100 px-2 py-0.5 font-semibold capitalize text-sky-800 dark:bg-sky-950 dark:text-sky-300">
-                                                      {job.platform}
-                                                    </span>
-                                                  )}
-                                                  {job.salaryText && (
-                                                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                                      {job.salaryText}
-                                                    </span>
-                                                  )}
-                                                </div>
+                                                {(compText || isAdmin) && (
+                                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                                    {compText && (
+                                                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                                        {compText}
+                                                      </span>
+                                                    )}
+                                                    {isAdmin && job.visibility && (
+                                                      <span className="rounded-full bg-slate-200/80 px-2 py-0.5 font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                                        {job.visibility}
+                                                      </span>
+                                                    )}
+                                                    {isAdmin && (
+                                                      <span className="rounded-full bg-white px-2 py-0.5 font-semibold text-slate-700 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700">
+                                                        {srcLabel}
+                                                      </span>
+                                                    )}
+                                                    {isAdmin && job.platform && (
+                                                      <span className="rounded-full bg-sky-100 px-2 py-0.5 font-semibold capitalize text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+                                                        {job.platform}
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                )}
 
-                                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                                                  <span>Created {formatCreationDate(job.createdAt)}</span>
-                                                  <span>Source/Owner: {job.ownerLabel}</span>
-                                                </div>
+                                                {topSkills.length > 0 && (
+                                                  <p className="wrap-break-word text-xs text-slate-600 dark:text-slate-300">
+                                                    <span className="font-semibold text-slate-500 dark:text-slate-400">Skills: </span>
+                                                    {topSkills.join(" · ")}
+                                                  </p>
+                                                )}
+
+                                                {deadlineText && (
+                                                  <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                                                    Application deadline: {deadlineText}
+                                                  </p>
+                                                )}
+
+                                                {isAdmin && (
+                                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    <span>Created {formatCreationDate(job.createdAt)}</span>
+                                                    {job.ownerLabel && <span>Source/Owner: {job.ownerLabel}</span>}
+                                                  </div>
+                                                )}
 
                                                 {tab === "deleted" && job.deletedAt && (
                                                   <p className="text-[11px] text-rose-600 dark:text-rose-400">
@@ -971,18 +1019,28 @@ function JobHistory() {
                                               </div>
 
                                               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5 dark:border-slate-700/80">
-                                                {url ? (
-                                                  <a
-                                                    href={url}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    className="text-xs font-semibold text-cyan-700 hover:underline dark:text-cyan-400"
+                                                <div className="flex flex-wrap items-center gap-3">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setSelectedJobId(job.id)}
+                                                    className="text-xs font-semibold text-slate-700 hover:text-cyan-700 dark:text-slate-300 dark:hover:text-cyan-400"
                                                   >
-                                                    View posting ↗
-                                                  </a>
-                                                ) : (
-                                                  <span className="text-[11px] text-slate-400">Internal record</span>
-                                                )}
+                                                    View details
+                                                  </button>
+                                                  {url && (
+                                                    <a
+                                                      href={url}
+                                                      target="_blank"
+                                                      rel="noopener noreferrer"
+                                                      className="text-xs font-semibold text-cyan-700 hover:underline dark:text-cyan-400"
+                                                    >
+                                                      View posting ↗
+                                                    </a>
+                                                  )}
+                                                  {!url && isAdmin && (
+                                                    <span className="text-[11px] text-slate-400">Internal record</span>
+                                                  )}
+                                                </div>
 
                                                 <div className="flex flex-wrap items-center gap-2">
                                                   {tab === "active" && job.canDelete && (
@@ -1155,6 +1213,12 @@ function JobHistory() {
           Are you sure you want to permanently delete this job? This action cannot be undone.
         </p>
       </ConfirmDialog>
+
+      <JobDetailModal
+        jobId={selectedJobId}
+        onClose={() => setSelectedJobId(null)}
+        onUpdated={loadHistory}
+      />
     </AppShell>
   );
 }

@@ -1,4 +1,5 @@
 import { api } from '@/services/api';
+import type { StructuredJobDetails } from '@/types/jobs';
 
 export interface JobHistoryOwner {
   id: number;
@@ -13,22 +14,29 @@ export interface JobHistoryItem {
   company: string;
   location: string | null;
   remoteType: string | null;
+  workArrangement?: string | null;
   experienceLevel: string | null;
   jobType: string | null;
+  employmentType?: string | null;
   salaryText: string | null;
+  compensation?: string | null;
+  skills?: string[];
+  applicationDeadline?: string | null;
+  structuredDetails?: StructuredJobDetails | null;
   visibility: 'GLOBAL' | 'PRIVATE' | string;
-  createdByRole: 'ADMIN' | 'USER' | string;
-  sourceType: string;
+  createdByRole: 'ADMIN' | 'USER' | string | null;
+  sourceType: string | null;
   sourceName: string | null;
   platform: string | null;
   sourceUrl: string | null;
+  applyUrl?: string | null;
   status: string;
   createdAt: string;
   postedAt: string | null;
   deletedAt: string | null;
   deletionReason: string | null;
   isOwner: boolean;
-  ownerLabel: string;
+  ownerLabel: string | null;
   owner: JobHistoryOwner | null;
   createdBy: JobHistoryOwner | null;
   canDelete: boolean;
