@@ -10,7 +10,8 @@ const jwt = require("jsonwebtoken");
 process.env.JWT_SECRET = "test-secret";
 const stub = (rel, exports) => { const id = require.resolve(path.join("..", "..", rel)); require.cache[id] = { id, filename: id, loaded: true, exports }; };
 // The generated Prisma client may not exist where tests run; only its error class is used by authRoutes.
-{ const id = require.resolve("@prisma/client", { paths: [path.join(__dirname, "..", "..")] }); require.cache[id] = require.cache[id] || { id, filename: id, loaded: true, exports: { Prisma: { PrismaClientKnownRequestError: class extends Error {} } } }; }
+require("../helpers/prismaClientFallback");
+try { const id = require.resolve(path.join(__dirname, "..", "..", "generated", "prisma", "client")); require.cache[id] = require.cache[id] || { id, filename: id, loaded: true, exports: { Prisma: { PrismaClientKnownRequestError: class extends Error {} }, PrismaClient: class { async $disconnect() {} } } }; } catch {}
 const hash = bcrypt.hashSync("secret12", 4);
 const users = [
   { id: 1, name: "Admin", email: "admin@x.co", password: hash, role: "admin", status: "ACTIVE" },

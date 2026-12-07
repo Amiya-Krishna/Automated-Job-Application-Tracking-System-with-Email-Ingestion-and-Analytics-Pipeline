@@ -14,15 +14,16 @@ process.env.RL_ADMIN_LOGIN_MAX = "1000";
 process.env.RL_REFRESH_MAX = "1000";
 delete process.env.COOKIE_SECURE;
 
-{
-  const id = require.resolve("@prisma/client", { paths: [path.join(__dirname, "..", "..")] });
+require("../helpers/prismaClientFallback");
+try {
+  const id = require.resolve(path.join(__dirname, "..", "..", "generated", "prisma", "client"));
   require.cache[id] = require.cache[id] || {
     id,
     filename: id,
     loaded: true,
-    exports: { Prisma: { PrismaClientKnownRequestError: class extends Error {} } },
+    exports: { Prisma: { PrismaClientKnownRequestError: class extends Error {} }, PrismaClient: class { async $disconnect() {} } },
   };
-}
+} catch {}
 const stub = (rel, exports) => {
   const id = require.resolve(path.join("..", "..", rel));
   require.cache[id] = { id, filename: id, loaded: true, exports };

@@ -1,5 +1,5 @@
 const { Worker } = require("bullmq");
-const { Prisma } = require("@prisma/client");
+const { Prisma } = require("../generated/prisma/client");
 const { connection } = require("../queue");
 const prisma = require("../lib/prisma");
 const { withDbRetry, sanitizeDbError } = prisma;

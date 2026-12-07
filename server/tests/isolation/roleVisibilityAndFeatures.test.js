@@ -22,8 +22,8 @@ const stub = (rel, exports) => {
 
 const origLoad = Module._load;
 Module._load = function (req, ...rest) {
-  if (req === "@prisma/client") {
-    return { Prisma: {}, PrismaClient: class {} };
+  if (req === "@prisma/client" || /[\\/]generated[\\/]prisma[\\/]client(?:\.[jt]s)?$/.test(req)) {
+    return { Prisma: {}, PrismaClient: class { async $disconnect() {} } };
   }
   return origLoad.call(this, req, ...rest);
 };

@@ -4,7 +4,7 @@
 // observability logs, and computes an accurate aggregate run status
 // (`succeeded` | `partial` | `blocked` | `failed`).
 
-const { Prisma } = require("@prisma/client");
+const { Prisma } = require("../../generated/prisma/client");
 const prisma = require("../../lib/prisma");
 const { isTransientDbError, sanitizeDbError, withDbRetry } = prisma;
 const { logEvent, redactSecrets } = require("../../utils/structuredLog");

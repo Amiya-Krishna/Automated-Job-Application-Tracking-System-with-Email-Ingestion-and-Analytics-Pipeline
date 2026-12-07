@@ -83,7 +83,11 @@ stub("services/learningService", { updateWeightsFromOutcome: async () => {} });
 stub("services/appliedJobsService", { getAppliedJobsForUser: async () => [] });
 const Module = require("module");
 const origLoad = Module._load;
-Module._load = function (req, ...rest) { return req === "@prisma/client" ? { Prisma: {}, PrismaClient: class {} } : origLoad.call(this, req, ...rest); };
+Module._load = function (req, ...rest) {
+  return req === "@prisma/client" || /[\\/]generated[\\/]prisma[\\/]client(?:\.[jt]s)?$/.test(req)
+    ? { Prisma: {}, PrismaClient: class { async $disconnect() {} } }
+    : origLoad.call(this, req, ...rest);
+};
 
 const express = require("express");
 const auth = require("../../middleware/authMiddleware");

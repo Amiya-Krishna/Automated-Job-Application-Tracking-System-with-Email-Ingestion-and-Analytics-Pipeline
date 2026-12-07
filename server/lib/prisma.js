@@ -1,4 +1,6 @@
-const { PrismaClient } = require("@prisma/client");
+const { Pool } = require("pg");
+const { PrismaPg } = require("@prisma/adapter-pg");
+const { PrismaClient, Prisma } = require("../generated/prisma/client");
 const { redactSecrets, logEvent } = require("../utils/structuredLog");
 
 // Prisma returns BigInt columns (jobs.id, applications.id, match_scores.id,
@@ -143,15 +145,63 @@ async function withDbRetry(
 
 const globalForPrisma = globalThis;
 
-function createPrismaClient() {
-  const options = {
-    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
-  };
-  const tunedUrl = buildPoolSafeDatabaseUrl(process.env.DATABASE_URL);
-  if (tunedUrl && /^postgres(?:ql)?:\/\//i.test(tunedUrl)) {
-    options.datasources = { db: { url: tunedUrl } };
+function buildPgPoolConfig(tunedUrl) {
+  const isValidUrl = Boolean(tunedUrl && /^postgres(?:ql)?:\/\//i.test(tunedUrl));
+  const connectionString = isValidUrl
+    ? tunedUrl
+    : "postgresql://invalid:invalid@127.0.0.1:1/invalid";
+
+  let max = isValidUrl ? 5 : 1;
+  let connectionTimeoutMillis = 15000;
+  let idleTimeoutMillis = 30000;
+
+  if (isValidUrl) {
+    try {
+      const parsed = new URL(tunedUrl);
+      const limit = Number.parseInt(parsed.searchParams.get("connection_limit") || "", 10);
+      if (Number.isFinite(limit) && limit > 0) max = limit;
+      const connectTimeoutSec = Number.parseInt(
+        parsed.searchParams.get("connect_timeout") || "",
+        10
+      );
+      if (Number.isFinite(connectTimeoutSec) && connectTimeoutSec > 0) {
+        connectionTimeoutMillis = connectTimeoutSec * 1000;
+      }
+      const poolTimeoutSec = Number.parseInt(
+        parsed.searchParams.get("pool_timeout") || "",
+        10
+      );
+      if (Number.isFinite(poolTimeoutSec) && poolTimeoutSec > 0) {
+        idleTimeoutMillis = poolTimeoutSec * 1000;
+      }
+    } catch {
+      // Keep safe defaults if URL parsing fails unexpectedly.
+    }
   }
-  return new PrismaClient(options);
+
+  return {
+    connectionString,
+    max,
+    connectionTimeoutMillis,
+    idleTimeoutMillis,
+  };
+}
+
+function createPrismaClient() {
+  const tunedUrl = buildPoolSafeDatabaseUrl(process.env.DATABASE_URL);
+  const poolConfig = buildPgPoolConfig(tunedUrl);
+  const pool = new Pool(poolConfig);
+
+  pool.on("error", (err) => {
+    const info = sanitizeDbError(err);
+    logEvent("error", "prisma", "pool_error", info);
+  });
+
+  const adapter = new PrismaPg(pool, { disposeExternalPool: true });
+  return new PrismaClient({
+    adapter,
+    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+  });
 }
 
 const prisma = globalForPrisma.prisma || createPrismaClient();
@@ -221,6 +271,7 @@ async function disconnectPrisma(db = prisma) {
 }
 
 module.exports = prisma;
+module.exports.Prisma = Prisma;
 module.exports.query = query;
 module.exports.buildPoolSafeDatabaseUrl = buildPoolSafeDatabaseUrl;
 module.exports.isTransientDbError = isTransientDbError;

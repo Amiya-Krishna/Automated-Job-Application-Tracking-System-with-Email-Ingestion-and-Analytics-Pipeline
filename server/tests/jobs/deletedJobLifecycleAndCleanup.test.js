@@ -14,15 +14,16 @@ if (!BigInt.prototype.toJSON) {
   };
 }
 
-const prismaClientId = require.resolve("@prisma/client", {
-  paths: [path.join(__dirname, "..", "..")],
-});
-require.cache[prismaClientId] = require.cache[prismaClientId] || {
-  id: prismaClientId,
-  filename: prismaClientId,
-  loaded: true,
-  exports: { Prisma: { PrismaClientKnownRequestError: class extends Error {} } },
-};
+require("../helpers/prismaClientFallback");
+try {
+  const prismaClientId = require.resolve(path.join(__dirname, "..", "..", "generated", "prisma", "client"));
+  require.cache[prismaClientId] = require.cache[prismaClientId] || {
+    id: prismaClientId,
+    filename: prismaClientId,
+    loaded: true,
+    exports: { Prisma: { PrismaClientKnownRequestError: class extends Error {} }, PrismaClient: class { async $disconnect() {} } },
+  };
+} catch {}
 
 function matchesCondition(row, where) {
   if (!where || typeof where !== "object") return true;

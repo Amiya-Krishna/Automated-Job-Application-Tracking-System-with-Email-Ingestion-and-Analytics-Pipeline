@@ -23,7 +23,7 @@ const SCALAR = { Int: "integer", BigInt: "bigint", Boolean: "boolean", Json: "js
 const DB_ATTR = { Date: "date", Uuid: "uuid", VarChar: "character varying", Timestamptz: "timestamp with time zone", Text: "text" };
 
 function parseSchema(src) {
-  src = src.replace(/\/\/.*$/gm, "");
+  src = src.replace(/\r\n/g, "\n").replace(/\/\/.*$/gm, "");
   const blocks = [...src.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)];
   const names = new Set(blocks.map((b) => b[1]));
   const models = {};

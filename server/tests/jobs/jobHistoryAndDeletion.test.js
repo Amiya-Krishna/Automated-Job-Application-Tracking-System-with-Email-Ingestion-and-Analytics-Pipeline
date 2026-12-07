@@ -13,15 +13,16 @@ if (!BigInt.prototype.toJSON) {
   };
 }
 
-const prismaClientId = require.resolve("@prisma/client", {
-  paths: [path.join(__dirname, "..", "..")],
-});
-require.cache[prismaClientId] = require.cache[prismaClientId] || {
-  id: prismaClientId,
-  filename: prismaClientId,
-  loaded: true,
-  exports: { Prisma: { PrismaClientKnownRequestError: class extends Error {} } },
-};
+require("../helpers/prismaClientFallback");
+try {
+  const prismaClientId = require.resolve(path.join(__dirname, "..", "..", "generated", "prisma", "client"));
+  require.cache[prismaClientId] = require.cache[prismaClientId] || {
+    id: prismaClientId,
+    filename: prismaClientId,
+    loaded: true,
+    exports: { Prisma: { PrismaClientKnownRequestError: class extends Error {} }, PrismaClient: class { async $disconnect() {} } },
+  };
+} catch {}
 
 function matchesCondition(row, where) {
   if (!where || typeof where !== "object") return true;
@@ -984,16 +985,19 @@ test("7. PostgreSQL raw query builder path uses parameterized SQL, created_at gr
   );
 });
 
-test("8. Prisma 5.22.0 CLI, Client, and schema datasource configuration remain aligned", () => {
+test("8. Prisma 7.10.1 CLI, Client, adapter-pg, prisma.config.ts, and schema datasource configuration remain aligned", () => {
   const fs = require("fs");
   const serverRoot = path.join(__dirname, "..", "..");
   const pkg = JSON.parse(fs.readFileSync(path.join(serverRoot, "package.json"), "utf8"));
-  assert.equal(pkg.dependencies.prisma, "5.22.0");
-  assert.equal(pkg.dependencies["@prisma/client"], "5.22.0");
-  assert.equal(pkg.prisma?.schema, "prisma/schema.prisma");
+  assert.equal(pkg.dependencies.prisma, "7.10.1");
+  assert.equal(pkg.dependencies["@prisma/client"], "7.10.1");
+  assert.equal(pkg.dependencies["@prisma/adapter-pg"], "7.10.1");
+  assert.ok(fs.existsSync(path.join(serverRoot, "prisma.config.ts")), "prisma.config.ts must exist for Prisma 7");
 
   const schemaText = fs.readFileSync(path.join(serverRoot, "prisma", "schema.prisma"), "utf8");
-  assert.match(schemaText, /datasource\s+db\s*\{[\s\S]*?provider\s*=\s*"postgresql"[\s\S]*?url\s*=\s*env\("DATABASE_URL"\)/);
+  assert.match(schemaText, /generator\s+client\s*\{[\s\S]*?provider\s*=\s*"prisma-client"[\s\S]*?output\s*=\s*"\.\.\/generated\/prisma"[\s\S]*?moduleFormat\s*=\s*"cjs"/);
+  assert.match(schemaText, /datasource\s+db\s*\{[\s\S]*?provider\s*=\s*"postgresql"/);
+  assert.doesNotMatch(schemaText, /datasource\s+db\s*\{[\s\S]*?\burl\s*=/);
 });
 
 test("9. Job History & Details redact internal provenance for ordinary users, preserve admin provenance, and reclassify polluted skills", async () => {

@@ -12,7 +12,7 @@ const { deleteUserAccount, LastAdminError } = require("../services/accountDeleti
 const { logSystemActivity } = require("../services/systemActivityService");
 const { buildCapabilitiesForRole } = require("../services/capabilities");
 
-const { Prisma } = require("@prisma/client");
+const { Prisma } = require("../generated/prisma/client");
 const prisma = require("../lib/prisma");
 
 // Brute-force / abuse protection (per client IP; per-instance memory).

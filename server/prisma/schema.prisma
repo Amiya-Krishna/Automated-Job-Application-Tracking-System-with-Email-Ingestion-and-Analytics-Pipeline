@@ -1,14 +1,11 @@
 generator client {
-  provider = "prisma-client-js"
+  provider     = "prisma-client"
+  output       = "../generated/prisma"
+  moduleFormat = "cjs"
 }
 
-// Intentionally pinned to Prisma ORM 5.22.0 (see server/package.json).
-// Do not move `url` to prisma.config.ts while running Prisma 5.x; in VS Code with
-// the Prisma v7+ extension, keep `.vscode/settings.json` (`prisma.pinToPrisma6: true`)
-// or select Prisma ORM <= 6 via "Prisma: Select Prisma ORM Version".
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 /// ----------------------
