@@ -15,6 +15,16 @@ const {
 
 const prisma = require("../lib/prisma");
 const { buildGmailQuery, filterJobEmails } = require("../services/emailRelevance");
+const {
+  scanAndExtractGmail,
+  syncGmailForUser,
+  listUserOpportunities,
+  saveOpportunityForUser,
+  trackOpportunityForUser,
+  dismissOpportunityForUser,
+  serializeOpportunity,
+} = require("../services/gmailSyncService");
+const { classifyJobInformation } = require("../services/jobClassifier");
 const { normalizeJobUrl } = require("../services/jobUrl");
 const { isAdminRole } = require("../services/visibility");
 const { parseSafeDate } = require("../services/textUtils");
@@ -299,6 +309,16 @@ router.post("/import", auth, async (req, res) => {
           ? new Date(body.interviewDate).toISOString().slice(0, 10)
           : null;
 
+    const classifiedImport = classifyJobInformation({
+      title: String(body.role).slice(0, 255),
+      company: String(body.company).slice(0, 255),
+      location: body.location || null,
+      salaryText: body.salaryText || null,
+      skills: Array.isArray(body.skills) ? body.skills : [],
+      description: body.description || "",
+      sourceUrl: body.sourceUrl || null,
+    });
+
     const job = await prisma.trackedJob.create({
       data: {
         userId: req.user.id,
@@ -315,6 +335,10 @@ router.post("/import", auth, async (req, res) => {
         externalJobId: body.messageId ? String(body.messageId) : null,
         description: body.description || null,
         location: body.location || null,
+        salaryText: classifiedImport.compensation || body.salaryText || null,
+        skills: classifiedImport.skills,
+        structuredDetails: classifiedImport.structuredDetails,
+        applicationDeadline: classifiedImport.applicationDeadline ? new Date(classifiedImport.applicationDeadline) : null,
         visibility: "PRIVATE",
         createdByRole: "USER",
       },
@@ -332,24 +356,7 @@ router.post("/import", auth, async (req, res) => {
   }
 });
 
-// SCAN GMAIL
-//
-// "Scan inbox" used to list anything whose subject merely contained a word
-// like "application" or "offer" - newsletters, promotions, OTPs and
-// notifications included. Now:
-//   1. Gmail itself does the first cut (see emailRelevance.buildGmailQuery):
-//      promotions/social/forums/spam are excluded and only job-signal subjects
-//      or known recruiting senders are listed, so most of the mailbox is never
-//      even fetched.
-//   2. Only message METADATA is fetched (no bodies), in small batches.
-//   3. classifyEmail() scores subject / sender / labels / bulk-mail headers and
-//      drops anything that is not about a specific application; threads and
-//      repeats collapse to one entry; emails already imported are skipped.
-// The response keeps its original shape (`messages` with id/subject/from/date/
-// snippet) and adds the extracted company/role/status/contactEmail plus `stats`.
-const SCAN_HEADERS = ["Subject", "From", "Date", "Reply-To", "List-Unsubscribe", "Precedence"];
-const SCAN_BATCH = 10;
-
+// SCAN GMAIL (Comprehensive 30-day paginated scan returning both opportunities & application updates)
 router.get("/scan", auth, async (req, res) => {
   try {
     const user = await prisma.user.findUnique({
@@ -361,69 +368,165 @@ router.get("/scan", auth, async (req, res) => {
     }
 
     const days = Math.min(Math.max(Number(req.query.days) || 30, 1), 365);
-    const limit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 50);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 150);
+    const forceRescan = req.query.force === "true" || req.query.forceRescan === "true";
 
     const oauth2Client = getOAuthClient();
     oauth2Client.setCredentials({ refresh_token: user.gmailRefreshToken });
 
     const gmail = google.gmail({ version: "v1", auth: oauth2Client });
 
-    const list = await gmail.users.messages.list({
-      userId: "me",
-      q: buildGmailQuery({ days }),
-      // headroom: some listed mail is dropped by the local relevance pass
-      maxResults: Math.min(limit * 2, 100),
+    const result = await scanAndExtractGmail({
+      gmail,
+      userId: req.user.id,
+      days,
+      maxMessages: Math.max(limit * 3, 200),
+      forceRescan,
+      resolveRedirects: req.query.resolveRedirects !== "false",
     });
 
-    const listed = list.data.messages || [];
-    const details = [];
-    for (let i = 0; i < listed.length; i += SCAN_BATCH) {
-      const chunk = await Promise.all(
-        listed.slice(i, i + SCAN_BATCH).map(async (msg) => {
-          try {
-            const full = await gmail.users.messages.get({
-              userId: "me",
-              id: msg.id,
-              format: "metadata",
-              metadataHeaders: SCAN_HEADERS,
-            });
-            const headers = {};
-            for (const h of full.data.payload?.headers || []) headers[String(h.name).toLowerCase()] = h.value;
-            return {
-              id: msg.id,
-              threadId: full.data.threadId || msg.threadId || null,
-              subject: headers.subject || "",
-              from: headers.from || "",
-              date: headers.date || "",
-              snippet: full.data.snippet || "",
-              labelIds: full.data.labelIds || [],
-              headers,
-            };
-          } catch (e) {
-            // one unreadable message must not fail the whole scan
-            return null;
-          }
-        }),
-      );
-      details.push(...chunk.filter(Boolean));
-    }
+    const messagesOut = (result.applicationUpdates || []).slice(0, limit).map((m) => ({
+      id: m.messageId,
+      messageId: m.messageId,
+      category: m.category,
+      subject: m.subject,
+      from: m.from,
+      date: m.date,
+      snippet: m.snippet,
+      company: m.company,
+      role: m.role,
+      status: m.status,
+      contactEmail: m.contactEmail,
+      senderEmail: m.senderEmail,
+      originalUrl: m.originalUrl,
+      applyUrl: m.applyUrl,
+      applyUrlStatus: m.applyUrlStatus,
+      classification: m.classification,
+    }));
 
-    const importedRows = details.length
-      ? await prisma.trackedJob.findMany({
-          where: { userId: req.user.id, sourceName: "gmail", deletedAt: null, externalJobId: { in: details.map((d) => d.id) } },
-          select: { externalJobId: true },
-        })
-      : [];
-    const { messages, stats } = filterJobEmails(details, {
-      importedIds: new Set(importedRows.map((r) => r.externalJobId)),
+    res.json({
+      status: result.status,
+      message: result.message,
+      messages: messagesOut,
+      applicationUpdates: messagesOut,
+      opportunities: (result.opportunities || []).slice(0, limit),
+      stats: result.stats,
     });
-
-    // Return only what the client needs: raw header maps / label ids stay server-side.
-    const out = messages.slice(0, limit).map(({ headers, labelIds, threadId, ...rest }) => rest);
-    res.json({ messages: out, stats });
   } catch (err) {
     console.error("[gmail] inbox scan failed");
+    res.status(err.status || 500).json({ message: err.message });
+  }
+});
+
+// SYNC GMAIL (Full stateful sync: paginates 30d window, persists deduplicated user opportunities, records sync stats)
+router.post("/sync", auth, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const days = Math.min(Math.max(Number(body.days || req.query.days) || 30, 1), 365);
+    const maxMessages = Math.min(Math.max(Number(body.maxMessages) || 250, 1), 500);
+    const forceRescan = Boolean(body.forceRescan || req.query.force === "true");
+    const resolveRedirects = body.resolveRedirects !== false;
+
+    const result = await syncGmailForUser(req.user.id, {
+      days,
+      maxMessages,
+      forceRescan,
+      resolveRedirects,
+    });
+
+    return res.json(result);
+  } catch (err) {
+    console.error("[gmail] sync failed:", err?.code || err?.message);
+    return res.status(err.status || 500).json({
+      message: err.message || "Gmail sync failed",
+      code: err.code || "GMAIL_SYNC_FAILED",
+    });
+  }
+});
+
+// LIST DISCOVERED GMAIL OPPORTUNITIES (Strictly user-scoped)
+router.get("/opportunities", auth, async (req, res) => {
+  try {
+    const [items, user] = await Promise.all([
+      listUserOpportunities(req.user.id, {
+        status: req.query.status || "active",
+        search: req.query.search || req.query.q || "",
+        category: req.query.category || "",
+        limit: req.query.limit || 100,
+      }),
+      prisma.user.findUnique({ where: { id: req.user.id } }).catch(() => null),
+    ]);
+    res.json({
+      data: items,
+      syncStatus: {
+        lastSyncAt: user?.gmailLastSyncAt ? new Date(user.gmailLastSyncAt).toISOString() : null,
+        lastSyncStatus: user?.gmailLastSyncStatus || null,
+        lastSyncStats: user?.gmailLastSyncStats || null,
+      },
+    });
+  } catch (err) {
     res.status(500).json({ message: err.message });
+  }
+});
+
+// GET SINGLE GMAIL OPPORTUNITY DETAIL (Strictly user-scoped)
+router.get("/opportunities/:id", auth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) {
+      return res.status(404).json({ message: "Opportunity not found" });
+    }
+    const row = await prisma.gmailOpportunity.findFirst({
+      where: { id, userId: req.user.id },
+    });
+    if (!row) {
+      return res.status(404).json({ message: "Opportunity not found" });
+    }
+    res.json({ data: serializeOpportunity(row) });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// SAVE GMAIL OPPORTUNITY -> PROMOTE TO USER'S PRIVATE SAVED JOB
+router.post("/opportunities/:id/save", auth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) {
+      return res.status(404).json({ message: "Opportunity not found" });
+    }
+    const result = await saveOpportunityForUser(req.user.id, req.user.role, id);
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(err.status || 500).json({ message: err.message });
+  }
+});
+
+// ADD GMAIL OPPORTUNITY -> TRACK IN PIPELINE
+router.post("/opportunities/:id/track", auth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) {
+      return res.status(404).json({ message: "Opportunity not found" });
+    }
+    const result = await trackOpportunityForUser(req.user.id, req.user.role, id, req.body || {});
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(err.status || 500).json({ message: err.message });
+  }
+});
+
+// DISMISS GMAIL OPPORTUNITY -> KEEP OUT OF DISCOVERY FEED ACROSS SYNCS
+router.post("/opportunities/:id/dismiss", auth, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) {
+      return res.status(404).json({ message: "Opportunity not found" });
+    }
+    const opportunity = await dismissOpportunityForUser(req.user.id, id);
+    res.json({ opportunity });
+  } catch (err) {
+    res.status(err.status || 500).json({ message: err.message });
   }
 });
 

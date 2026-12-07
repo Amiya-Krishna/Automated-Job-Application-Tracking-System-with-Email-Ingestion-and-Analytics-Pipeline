@@ -2,10 +2,19 @@ import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api";
 import AppShell from "../components/AppShell";
+import JobDetailModal from "../components/JobDetailModal";
 import { useAuth } from "../context/AuthContext";
 import toast from "react-hot-toast";
 import { parseJobEmail } from "../utils/emailParser";
 import { getAccessToken } from "../utils/auth";
+import { safeWebUrl } from "../utils/links";
+
+function formatDeadlineShort(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
 
 function Integrations() {
   const { isAdmin } = useAuth(false);
@@ -16,9 +25,15 @@ function Integrations() {
   const [connected, setConnected] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
   const [isScanning, setIsScanning] = useState(false);
+  const [opportunities, setOpportunities] = useState([]);
   const [results, setResults] = useState(null);
   const [scanStats, setScanStats] = useState(null);
+  const [syncMessage, setSyncMessage] = useState("");
+  const [lastSyncAt, setLastSyncAt] = useState(null);
   const [savingId, setSavingId] = useState(null);
+  const [oppActionId, setOppActionId] = useState(null);
+  const [previewOpp, setPreviewOpp] = useState(null);
+  const [selectedJobId, setSelectedJobId] = useState(null);
 
   useEffect(() => {
     const status = searchParams.get("gmail");
@@ -40,11 +55,27 @@ function Integrations() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const loadPersistedOpportunities = async () => {
+    try {
+      const oppRes = await api.get("/gmail/opportunities");
+      const items = oppRes?.data?.data;
+      if (Array.isArray(items)) setOpportunities(items);
+    } catch {
+      // Keep graceful if test mocks /gmail/status only
+    }
+  };
+
   useEffect(() => {
     const checkStatus = async () => {
       try {
         const res = await api.get("/gmail/status");
-        setConnected(res.data.connected);
+        const isConn = Boolean(res?.data?.connected);
+        setConnected(isConn);
+        if (res?.data?.lastSyncAt) setLastSyncAt(res.data.lastSyncAt);
+        if (res?.data?.lastSyncStats) setScanStats(res.data.lastSyncStats);
+        if (isConn) {
+          await loadPersistedOpportunities();
+        }
       } catch (err) {
         console.error(err);
       } finally {
@@ -57,15 +88,8 @@ function Integrations() {
 
   const connectGmail = async () => {
     try {
-      // returnTo: the page the button was clicked on. The server validates it (same-origin
-      // path only) and signs it into the OAuth state; it is not trusted as a URL.
       const res = await api.get("/gmail/auth-url", { params: { returnTo: `${location.pathname}${location.search}` } });
 
-      // Gmail OAuth is a full top-level navigation (TrackTrail -> Google -> API -> SPA).
-      // The access token intentionally lives in memory, so preserve it only for this
-      // short OAuth handoff in sessionStorage. It survives the same-tab navigation but
-      // is not a durable login credential across browser restarts. AuthContext consumes
-      // and removes it immediately when the SPA returns.
       const token = getAccessToken();
       if (token) {
         sessionStorage.setItem("tracktrail:web-oauth-handoff", JSON.stringify({
@@ -88,25 +112,31 @@ function Integrations() {
       await api.post("/gmail/disconnect");
       setConnected(false);
       setResults(null);
+      setOpportunities([]);
       setScanStats(null);
+      setSyncMessage("");
+      setLastSyncAt(null);
       toast.success("Gmail disconnected");
     } catch {
       toast.error("Failed to disconnect");
     }
   };
 
-  const scanInbox = async () => {
+  const syncGmail = async ({ forceRescan = false } = {}) => {
     try {
       setIsScanning(true);
-      const res = await api.get("/gmail/scan");
+      const res = await api.post("/gmail/sync", { days: 30, forceRescan });
+      const data = res?.data || {};
+      const nextOpps = Array.isArray(data.opportunities) ? data.opportunities : [];
+      const appUpdates = Array.isArray(data.applicationUpdates || data.messages)
+        ? (data.applicationUpdates || data.messages)
+        : [];
 
-      // The server already filtered to job/internship mail and extracted
-      // company / role / status / contactEmail. Fall back to the local parser
-      // only for fields the server could not determine.
-      const parsed = (res.data.messages || []).map((msg) => {
-        const local = parseJobEmail(`${msg.subject}\n${msg.snippet}`);
+      const parsed = appUpdates.map((msg) => {
+        const local = parseJobEmail(`${msg.subject || ""}\n${msg.snippet || ""}`);
         return {
           ...msg,
+          id: msg.messageId || msg.id,
           parsed: {
             ...local,
             company: msg.company || local.company,
@@ -117,31 +147,78 @@ function Integrations() {
         };
       });
 
+      setOpportunities(nextOpps);
       setResults(parsed);
-      setScanStats(res.data.stats || null);
+      setScanStats(data.stats || null);
+      setSyncMessage(data.message || "");
+      setLastSyncAt(new Date().toISOString());
 
-      if (parsed.length === 0) {
-        toast("No job-related emails found in the last 30 days", { icon: "📭" });
+      if (data.status === "EMPTY_MAILBOX_WINDOW") {
+        toast(data.message || "No matching job or internship emails found in the last 30 days", { icon: "📭" });
+      } else if (data.message) {
+        toast.success(data.message);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Scan failed");
+      toast.error(err.response?.data?.message || "Gmail sync failed");
     } finally {
       setIsScanning(false);
+    }
+  };
+
+  const handleSaveOpportunity = async (opp) => {
+    try {
+      setOppActionId(`save-${opp.id}`);
+      const res = await api.post(`/gmail/opportunities/${opp.id}/save`);
+      const updated = res.data?.opportunity;
+      setOpportunities((prev) => prev.map((o) => (o.id === opp.id ? { ...o, ...(updated || {}), status: "saved" } : o)));
+      toast.success(`Saved "${opp.title}"`);
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to save opportunity");
+    } finally {
+      setOppActionId(null);
+    }
+  };
+
+  const handleTrackOpportunity = async (opp) => {
+    try {
+      setOppActionId(`track-${opp.id}`);
+      const res = await api.post(`/gmail/opportunities/${opp.id}/track`, { status: "Interested" });
+      const updated = res.data?.opportunity;
+      setOpportunities((prev) => prev.map((o) => (o.id === opp.id ? { ...o, ...(updated || {}), status: "applied" } : o)));
+      toast.success(`Added "${opp.title}" to your applications`);
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to add to pipeline");
+    } finally {
+      setOppActionId(null);
+    }
+  };
+
+  const handleDismissOpportunity = async (opp) => {
+    try {
+      setOppActionId(`dismiss-${opp.id}`);
+      await api.post(`/gmail/opportunities/${opp.id}/dismiss`);
+      setOpportunities((prev) => prev.filter((o) => o.id !== opp.id));
+      toast.success("Opportunity dismissed");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to dismiss");
+    } finally {
+      setOppActionId(null);
+    }
+  };
+
+  const openOpportunityDetails = (opp) => {
+    if (opp.engineJobId) {
+      setPreviewOpp(null);
+      setSelectedJobId(opp.engineJobId);
+    } else {
+      setSelectedJobId(null);
+      setPreviewOpp(opp);
     }
   };
 
   const addToPipeline = async (item) => {
     try {
       setSavingId(item.id);
-      // BUG FIX (integration audit): this call went straight to
-      // POST /api/jobs without ever setting sourceName, so every job
-      // added from a Gmail scan was silently misattributed as "manual"
-      // in the Applied Jobs / Sources views (the /api/gmail/import route
-      // this app also has was never actually reached by the web client —
-      // only the browser extension's dashboard uses it). Tagging
-      // sourceName: "gmail" and the Gmail message id as externalJobId
-      // here fixes the attribution and lets the same dedup-by-
-      // externalJobId logic in POST /api/jobs work for repeat imports.
       await api.post("/jobs", {
         company: item.parsed.company || "Unknown company",
         role: item.parsed.role || "Unknown role",
@@ -149,6 +226,7 @@ function Integrations() {
         interviewDate: item.parsed.interviewDate,
         notes: `From email: "${item.subject}"${item.parsed.contactEmail ? ` · Contact: ${item.parsed.contactEmail}` : ""}`,
         sourceName: "gmail",
+        sourceUrl: item.applyUrl || item.originalUrl || null,
         externalJobId: item.id || null,
       });
       toast.success(isAdmin ? "Published globally for all users" : "Added to your pipeline");
@@ -162,7 +240,7 @@ function Integrations() {
 
   return (
     <AppShell>
-      <div className="mx-auto max-w-3xl px-4 py-10 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
         <button
           onClick={() => navigate(isAdmin ? "/admin" : "/dashboard")}
           className="mb-6 text-sm font-semibold text-slate-500 dark:text-slate-400 transition hover:text-slate-800 dark:hover:text-slate-200"
@@ -176,10 +254,10 @@ function Integrations() {
         <h1 className="mt-4 text-2xl font-black tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl">
           Connect Gmail
         </h1>
-        <p className="mt-2 max-w-xl text-sm text-slate-600 dark:text-slate-300">
+        <p className="mt-2 max-w-2xl text-sm text-slate-600 dark:text-slate-300">
           {isAdmin
-            ? "Scan your inbox for job postings and import them directly into the global job catalog visible to all users. Read-only access; email bodies are never stored."
-            : "Scan your inbox for interview invites, offers, and rejections, and add them to your private pipeline in one click. TrackTrail only requests read-only access and never stores your email content."}
+            ? "Scan your inbox for job postings, alerts, and updates. Read-only access; tokens are never exposed."
+            : "Discover job & internship opportunities from LinkedIn, Indeed, Unstop, Internshala, recruiters, and placement cells alongside interview & assessment updates."}
         </p>
 
         <div className="mt-8 rounded-[28px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-sm sm:p-8">
@@ -187,19 +265,33 @@ function Integrations() {
             <div className="h-10 w-48 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
           ) : connected ? (
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                <span className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                  Gmail connected
-                </span>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                  <span className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    Gmail connected
+                  </span>
+                </div>
+                {lastSyncAt && (
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Last synced {new Date(lastSyncAt).toLocaleString()}
+                  </p>
+                )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={scanInbox}
+                  onClick={() => syncGmail({ forceRescan: false })}
                   disabled={isScanning}
-                  className="rounded-2xl bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
+                  className="rounded-2xl bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 dark:bg-cyan-600 dark:hover:bg-cyan-500"
                 >
-                  {isScanning ? "Scanning..." : "Scan inbox"}
+                  {isScanning ? "Syncing Gmail..." : "Scan inbox"}
+                </button>
+                <button
+                  onClick={() => syncGmail({ forceRescan: true })}
+                  disabled={isScanning}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 transition hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
+                >
+                  Full 30d Rescan
                 </button>
                 <button
                   onClick={disconnectGmail}
@@ -223,59 +315,220 @@ function Integrations() {
               </button>
             </div>
           )}
+
+          {(scanStats || syncMessage) && connected && (
+            <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs dark:border-slate-800 dark:bg-slate-800/40">
+              {syncMessage && (
+                <p className="font-semibold text-slate-800 dark:text-slate-100">{syncMessage}</p>
+              )}
+              {scanStats && (
+                <div className="mt-2 flex flex-wrap gap-3 text-slate-600 dark:text-slate-300">
+                  <span>Emails scanned: <strong>{scanStats.emailsScanned ?? scanStats.scanned ?? 0}</strong></span>
+                  <span>Relevant emails: <strong>{scanStats.relevantEmailsFound ?? scanStats.relevant ?? 0}</strong></span>
+                  <span>New opportunities: <strong>{scanStats.newOpportunitiesCount ?? 0}</strong></span>
+                  <span>App updates: <strong>{scanStats.applicationUpdatesCount ?? 0}</strong></span>
+                  <span>Duplicates skipped: <strong>{scanStats.duplicatesSkipped ?? 0}</strong></span>
+                  {(scanStats.failedToParseCount ?? 0) > 0 && (
+                    <span className="text-amber-700 dark:text-amber-300">
+                      Unreadable/failed: <strong>{scanStats.failedToParseCount}</strong>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {results && results.length > 0 && (
-          <div className="mt-6 space-y-3">
+        {/* Discovered Job & Internship Opportunities */}
+        {opportunities.length > 0 && (
+          <section aria-label="Discovered job opportunities" className="mt-8 space-y-3">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Found {results.length} job-related email{results.length === 1 ? "" : "s"}
+              Discovered Job Opportunities ({opportunities.length})
+            </h2>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {opportunities.map((opp) => {
+                const extUrl = safeWebUrl(opp.applyUrl || opp.originalUrl);
+                const deadline = formatDeadlineShort(opp.applicationDeadline);
+                const sub = [opp.location, opp.workArrangement, opp.employmentType]
+                  .filter((v, idx, arr) => v && arr.findIndex((x) => String(x).toLowerCase() === String(v).toLowerCase()) === idx)
+                  .join(" · ");
+                return (
+                  <article
+                    key={opp.id}
+                    className="flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="wrap-break-word text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {opp.title}
+                          </h3>
+                          <p className="truncate text-xs font-semibold text-slate-600 dark:text-slate-300">
+                            {opp.company}
+                          </p>
+                          {sub && (
+                            <p className="truncate text-xs text-slate-500 dark:text-slate-400">{sub}</p>
+                          )}
+                        </div>
+                        {opp.sourceName && (
+                          <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            {opp.sourceName}
+                          </span>
+                        )}
+                      </div>
+
+                      {opp.compensation && (
+                        <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                          {opp.compensation}
+                        </p>
+                      )}
+
+                      {Array.isArray(opp.skills) && opp.skills.length > 0 && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          <span className="font-semibold text-slate-500 dark:text-slate-400">Skills: </span>
+                          {opp.skills.slice(0, 3).join(" · ")}
+                        </p>
+                      )}
+
+                      {deadline && (
+                        <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                          Application deadline: {deadline}
+                        </p>
+                      )}
+
+                      {!extUrl && (
+                        <p className="text-[11px] text-slate-400">
+                          No direct application link in email
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => openOpportunityDetails(opp)}
+                        className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        View Job
+                      </button>
+                      {extUrl && (
+                        <a
+                          href={extUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded-xl bg-slate-950 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-cyan-600 dark:hover:bg-cyan-500"
+                        >
+                          Apply Now ↗
+                        </a>
+                      )}
+                      {opp.status === "new" ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSaveOpportunity(opp)}
+                          disabled={oppActionId === `save-${opp.id}`}
+                          className="rounded-xl border border-cyan-200 bg-cyan-50 px-2.5 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-100 disabled:opacity-60 dark:border-cyan-900 dark:bg-cyan-950/50 dark:text-cyan-300"
+                        >
+                          Save Job
+                        </button>
+                      ) : (
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                          {opp.status === "applied" ? "Tracked" : "Saved"}
+                        </span>
+                      )}
+                      {!isAdmin && opp.status !== "applied" && (
+                        <button
+                          type="button"
+                          onClick={() => handleTrackOpportunity(opp)}
+                          disabled={oppActionId === `track-${opp.id}`}
+                          className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200"
+                        >
+                          Track
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDismissOpportunity(opp)}
+                        disabled={oppActionId === `dismiss-${opp.id}`}
+                        className="ml-auto text-xs font-semibold text-slate-400 hover:text-rose-600"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Application Status Updates */}
+        {results && results.length > 0 && (
+          <section aria-label="Application status updates" className="mt-8 space-y-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Application Status Updates ({results.length})
             </h2>
 
-            {scanStats && (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Checked {scanStats.scanned} message{scanStats.scanned === 1 ? "" : "s"}; kept {scanStats.relevant}.
-                Skipped promotions, receipts, social and duplicate/already-imported mail.
-              </p>
-            )}
+            {results.map((item) => {
+              const linkUrl = safeWebUrl(item.applyUrl || item.originalUrl);
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 shadow-sm"
+                >
+                  <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {item.subject || "(no subject)"}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                        {item.from}
+                      </p>
+                      <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+                        Detected:{" "}
+                        <span className="font-semibold">
+                          {item.parsed.company || "—"}
+                        </span>{" "}
+                        · {item.parsed.role || "—"} ·{" "}
+                        <span className="font-semibold">{item.parsed.status}</span>
+                        {item.parsed.interviewDate && ` · ${item.parsed.interviewDate}`}
+                        {item.parsed.contactEmail && ` · ${item.parsed.contactEmail}`}
+                      </p>
+                      {linkUrl && (
+                        <a
+                          href={linkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-1 inline-block text-xs font-semibold text-cyan-700 hover:underline dark:text-cyan-400"
+                        >
+                          Open link from email ↗
+                        </a>
+                      )}
+                    </div>
 
-            {results.map((item) => (
-              <div
-                key={item.id}
-                className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 shadow-sm"
-              >
-                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {item.subject || "(no subject)"}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                      {item.from}
-                    </p>
-                    <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-                      Detected:{" "}
-                      <span className="font-semibold">
-                        {item.parsed.company || "—"}
-                      </span>{" "}
-                      · {item.parsed.role || "—"} ·{" "}
-                      <span className="font-semibold">{item.parsed.status}</span>
-                      {item.parsed.interviewDate && ` · ${item.parsed.interviewDate}`}
-                      {item.parsed.contactEmail && ` · ${item.parsed.contactEmail}`}
-                    </p>
+                    <button
+                      onClick={() => addToPipeline(item)}
+                      disabled={savingId === item.id}
+                      className="shrink-0 rounded-xl bg-slate-950 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      {savingId === item.id ? "Adding..." : isAdmin ? "Publish globally" : "Add to pipeline"}
+                    </button>
                   </div>
-
-                  <button
-                    onClick={() => addToPipeline(item)}
-                    disabled={savingId === item.id}
-                    className="shrink-0 rounded-xl bg-slate-950 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
-                  >
-                    {savingId === item.id ? "Adding..." : isAdmin ? "Publish globally" : "Add to pipeline"}
-                  </button>
                 </div>
-              </div>
-            ))}
-          </div>
+              );
+            })}
+          </section>
         )}
       </div>
+
+      <JobDetailModal
+        jobId={selectedJobId}
+        initialOpportunity={previewOpp}
+        onClose={() => {
+          setSelectedJobId(null);
+          setPreviewOpp(null);
+        }}
+        onUpdated={loadPersistedOpportunities}
+      />
     </AppShell>
   );
 }

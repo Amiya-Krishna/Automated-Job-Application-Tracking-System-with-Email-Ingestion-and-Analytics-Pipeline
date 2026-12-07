@@ -1135,19 +1135,78 @@ gmailScanBtn.addEventListener("click", async () => {
   gmailScanBtn.textContent = "Scanning...";
 
   try {
-    const result = await apiAuth("/gmail/scan");
-    const messages = result.messages || [];
+    const result = await apiAuth("/gmail/sync", { method: "POST", body: JSON.stringify({ days: 30 }) });
+    const opportunities = result.opportunities || [];
+    const messages = result.applicationUpdates || result.messages || [];
 
-    if (result.stats && typeof result.stats.relevantCount === "number") {
+    if (result.stats) {
       const summary = document.createElement("div");
       summary.className = "hint";
-      summary.textContent = `Scanned ${result.stats.totalFetched ?? messages.length} recent emails · ${result.stats.relevantCount} job matches found`;
+      summary.textContent = result.message || `Scanned ${result.stats.emailsScanned ?? result.stats.scanned ?? messages.length} emails · ${opportunities.length} opportunities · ${messages.length} status updates`;
       emailList.appendChild(summary);
     }
 
-    if (messages.length === 0) {
+    if (opportunities.length === 0 && messages.length === 0) {
       emailEmpty.classList.remove("hidden");
       return;
+    }
+
+    for (const opp of opportunities) {
+      const card = document.createElement("div");
+      card.className = "dcard";
+
+      const title = document.createElement("div");
+      title.className = "dcard-title";
+      title.textContent = `${opp.title} — ${opp.company}`;
+
+      const meta = document.createElement("div");
+      meta.className = "emailCard-meta";
+      meta.textContent = [opp.location || opp.workArrangement, opp.employmentType, opp.compensation, opp.sourceName].filter(Boolean).join(" · ");
+
+      const row = document.createElement("div");
+      row.className = "emailCard-import";
+
+      if (opp.applyUrl || opp.originalUrl) {
+        const applyLink = document.createElement("a");
+        const safeHref = opp.applyUrl || opp.originalUrl;
+        if (/^https?:\/\//i.test(safeHref)) {
+          applyLink.href = safeHref;
+          applyLink.target = "_blank";
+          applyLink.rel = "noopener noreferrer";
+          applyLink.textContent = "Apply Now ↗";
+          applyLink.className = "hint";
+          row.appendChild(applyLink);
+        }
+      }
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.textContent = opp.status === "saved" ? "Saved ✓" : "Save Job";
+      saveBtn.disabled = opp.status !== "new";
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving...";
+        try {
+          await apiAuth(`/gmail/opportunities/${opp.id}/save`, { method: "POST" });
+          saveBtn.textContent = "Saved ✓";
+        } catch (err) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save Job";
+          setError(emailError, err);
+        }
+      });
+      row.appendChild(saveBtn);
+
+      card.appendChild(title);
+      if (meta.textContent) card.appendChild(meta);
+      if (Array.isArray(opp.skills) && opp.skills.length) {
+        const sk = document.createElement("div");
+        sk.className = "emailCard-snippet";
+        sk.textContent = `Skills: ${opp.skills.slice(0, 3).join(" · ")}`;
+        card.appendChild(sk);
+      }
+      card.appendChild(row);
+      emailList.appendChild(card);
     }
 
     for (const msg of messages) {
