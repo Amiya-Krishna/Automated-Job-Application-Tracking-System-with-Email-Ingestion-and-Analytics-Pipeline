@@ -214,7 +214,7 @@ export default function SourcesScreen() {
           <ScrollView
             contentContainerStyle={styles.scrollContent}
             refreshControl={
-              <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={theme.tint} />
+              <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={theme.tint} />
             }>
             {isAdmin ? <DiscoveryPanel /> : null}
 

@@ -116,7 +116,7 @@ export default function ForgotPasswordScreen() {
                 <Pressable
                   accessibilityRole="button"
                   disabled={isSubmitting}
-                  onPress={handleSubmit(onSubmit)}
+                  onPress={() => { void handleSubmit(onSubmit)(); }}
                   style={[styles.submitButton, { backgroundColor: theme.tint, opacity: isSubmitting ? 0.7 : 1 }]}>
                   <ThemedText type="smallBold" style={styles.submitButtonText}>
                     {isSubmitting ? 'Sending…' : 'Send reset link'}

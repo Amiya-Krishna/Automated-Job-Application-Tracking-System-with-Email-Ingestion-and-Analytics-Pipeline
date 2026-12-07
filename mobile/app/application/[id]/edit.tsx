@@ -123,7 +123,7 @@ function EditApplicationScreenContent() {
       </ScrollView>
       <StickyActions>
         <Button label="Cancel" variant="secondary" grow onPress={() => router.back()} disabled={isSubmitting} />
-        <Button label="Save changes" grow loading={isSubmitting} onPress={handleSubmit(onSubmit)} />
+        <Button label="Save changes" grow loading={isSubmitting} onPress={() => { void handleSubmit(onSubmit)(); }} />
       </StickyActions>
     </KeyboardAvoidingView>
   );

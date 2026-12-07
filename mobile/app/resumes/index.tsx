@@ -187,7 +187,7 @@ function MyResumesScreenContent() {
   return (
     <ThemedView style={styles.flex}>
       <SafeAreaView style={styles.flex} edges={['bottom']}>
-        <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={list.isRefetching} onRefresh={() => list.refetch()} tintColor={theme.tint} />}>
+        <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={list.isRefetching} onRefresh={() => { void list.refetch(); }} tintColor={theme.tint} />}>
           <Card style={styles.card}>
             <ThemedText type="smallBold">Upload a resume</ThemedText>
             <ThemedText type="small" themeColor="textSecondary">

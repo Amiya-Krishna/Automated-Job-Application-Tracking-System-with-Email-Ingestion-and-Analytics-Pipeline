@@ -141,7 +141,7 @@ export default function LoginScreen() {
               fullWidth
               label={isAdminLogin ? 'Sign in as Admin' : 'Sign in'}
               loading={isSubmitting}
-              onPress={handleSubmit(onSubmit)}
+              onPress={() => { void handleSubmit(onSubmit)(); }}
             />
           </View>
 

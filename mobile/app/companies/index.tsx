@@ -96,7 +96,7 @@ export default function CompaniesScreen() {
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             refreshControl={
-              <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={theme.tint} />
+              <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={theme.tint} />
             }
             removeClippedSubviews
             initialNumToRender={10}
@@ -105,13 +105,13 @@ export default function CompaniesScreen() {
             onEndReached={() => {
               if (hasNextPage && !isFetchingNextPage) fetchNextPage();
             }}
-            ListFooterComponent={isFetchingNextPage ? <ActivityIndicator color={theme.tint} /> : null}
+            ListFooterComponent={isFetchingNextPage ? <ActivityIndicator color={theme.tint} /> : undefined}
             ListHeaderComponent={
               companies.length > 0 ? (
                 <ThemedText type="small" themeColor="textSecondary" style={styles.countLabel}>
                   Showing {companies.length} of {total} companies
                 </ThemedText>
-              ) : null
+              ) : undefined
             }
             ListEmptyComponent={
               <EmptyState

@@ -116,7 +116,7 @@ function EngineApplicationsScreenContent() {
             keyExtractor={(item) => String(item.id)}
             contentContainerStyle={styles.listContent}
             refreshControl={
-              <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={theme.tint} />
+              <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={theme.tint} />
             }
             ItemSeparatorComponent={() => <ThemedView style={{ height: Spacing.two }} />}
             ListEmptyComponent={

@@ -164,7 +164,7 @@ function ApplicationsScreenContent() {
             maxToRenderPerBatch={10}
             windowSize={7}
             refreshControl={
-              <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={theme.tint} />
+              <RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} tintColor={theme.tint} />
             }
             ListEmptyComponent={
               noResultsFromFilters ? (

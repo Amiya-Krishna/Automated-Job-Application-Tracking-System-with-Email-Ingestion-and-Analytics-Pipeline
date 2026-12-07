@@ -11,7 +11,7 @@ import { Colors } from '@/constants/theme';
  */
 export function ThemedStack({ children, ...props }: ComponentProps<typeof Stack>) {
   const scheme = useColorScheme();
-  const colors = Colors[scheme === 'unspecified' ? 'light' : scheme];
+  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
 
   return (
     <Stack

@@ -76,7 +76,7 @@ function AddApplicationScreenContent() {
       </ScrollView>
       <StickyActions>
         <Button label="Cancel" variant="secondary" grow onPress={() => router.back()} disabled={isSubmitting} />
-        <Button label="Add application" grow loading={isSubmitting} onPress={handleSubmit(onSubmit)} />
+        <Button label="Add application" grow loading={isSubmitting} onPress={() => { void handleSubmit(onSubmit)(); }} />
       </StickyActions>
     </KeyboardAvoidingView>
   );
