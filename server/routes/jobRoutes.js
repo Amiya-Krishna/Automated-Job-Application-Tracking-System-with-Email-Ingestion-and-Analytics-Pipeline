@@ -11,6 +11,7 @@ const { logSystemActivity } = require("../services/systemActivityService");
 const { softDeleteJob, writeDeletionAudit, runInTx, JobActionError } = require("../services/jobHistoryService");
 const { runScheduledCleanupPass } = require("../services/deletedJobCleanupService");
 const { parseSafeDate } = require("../services/textUtils");
+const { classifyJobInformation, normalizeSkillsList } = require("../services/jobClassifier");
 
 router.use("/history", auth, require("./jobHistoryRoutes"));
 
@@ -42,9 +43,9 @@ const TRACKED_STATUSES = [
 function cleanSalary(v) {
   return typeof v === "string" && v.trim() ? v.trim().slice(0, 255) : null;
 }
-function cleanSkills(v) {
+function cleanSkills(v, description = "") {
   if (!Array.isArray(v)) return [];
-  return [...new Set(v.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().slice(0, 60)))].slice(0, 30);
+  return normalizeSkillsList(v, description).slice(0, 30);
 }
 function cleanOptStr(v, max = 40) {
   return typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null;
@@ -163,7 +164,7 @@ router.post("/", auth, async (req, res) => {
         experienceLevel: cleanOptStr(req.body.experienceLevel, 40),
         jobType: cleanOptStr(req.body.jobType, 40),
         salaryText: cleanSalary(req.body.salaryText),
-        skills: cleanSkills(req.body.skills),
+        skills: cleanSkills(req.body.skills, req.body.description || ""),
         sourceName: ownership.sourceName,
         sourceType: ownership.sourceType,
         platform: ownership.platform,
@@ -189,7 +190,7 @@ router.post("/", auth, async (req, res) => {
         experienceLevel: cleanOptStr(req.body.experienceLevel, 40),
         jobType: cleanOptStr(req.body.jobType, 40),
         salaryText: cleanSalary(req.body.salaryText),
-        skills: cleanSkills(req.body.skills),
+        skills: cleanSkills(req.body.skills, req.body.description || ""),
         sourceName: ownership.sourceName,
         sourceType: ownership.sourceType,
         platform: ownership.platform,
@@ -212,7 +213,7 @@ router.post("/", auth, async (req, res) => {
           sourceUrl: existing.sourceUrl || req.body.sourceUrl || null,
           externalJobId: existing.externalJobId || req.body.externalJobId || null,
           salaryText: existing.salaryText || cleanSalary(req.body.salaryText),
-          skills: existing.skills && existing.skills.length ? existing.skills : cleanSkills(req.body.skills),
+          skills: existing.skills && existing.skills.length ? existing.skills : cleanSkills(req.body.skills, req.body.description || ""),
           experienceLevel: existing.experienceLevel || cleanOptStr(req.body.experienceLevel, 40),
           jobType: existing.jobType || cleanOptStr(req.body.jobType, 40),
           remoteType: existing.remoteType || cleanOptStr(req.body.remoteType, 20),
@@ -245,7 +246,7 @@ router.post("/", auth, async (req, res) => {
         description: req.body.description || null,
         location: req.body.location || null,
         salaryText: cleanSalary(req.body.salaryText),
-        skills: cleanSkills(req.body.skills),
+        skills: cleanSkills(req.body.skills, req.body.description || ""),
         visibility: "PRIVATE",
         createdByRole: "USER",
         experienceLevel: cleanOptStr(req.body.experienceLevel, 40),

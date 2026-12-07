@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const prisma = require("../lib/prisma");
 const { visibleJobsWhere, isAdminRole } = require("../services/visibility");
+const { classifyJobInformation } = require("../services/jobClassifier");
 
 async function currentUserProfileId(userId) {
   if (!prisma.user_profile || typeof prisma.user_profile.findUnique !== "function") return null;
@@ -201,8 +202,27 @@ router.get("/", async (req, res) => {
       const idStr = String(j.id);
       const vis = j.visibility || (j.owner_user_id ? "PRIVATE" : "GLOBAL");
       const role = j.created_by_role || (j.owner_user_id ? "USER" : "ADMIN");
+      const classified = classifyJobInformation({
+        title: j.title,
+        company: j.companies?.name,
+        location: j.location,
+        remoteType: j.remote_type,
+        salaryText: j.salary_text,
+        jobType: j.job_type,
+        experienceLevel: j.experience_level,
+        skills: j.skills,
+        description: j.description,
+        structuredDetails: j.structured_details,
+        applicationDeadline: j.application_deadline,
+      });
       return {
         ...j,
+        skills: classified.skills,
+        workArrangement: classified.workArrangement,
+        compensation: classified.compensation,
+        employmentType: classified.employmentType,
+        applicationDeadline: classified.applicationDeadline,
+        structuredDetails: classified.structuredDetails,
         visibility: vis,
         createdByRole: role,
         sourceType: inferSourceType(j),
@@ -279,9 +299,29 @@ router.get("/:id", async (req, res) => {
       }
     }
 
+    const classified = classifyJobInformation({
+      title: job.title,
+      company: job.companies?.name,
+      location: job.location,
+      remoteType: job.remote_type,
+      salaryText: job.salary_text,
+      jobType: job.job_type,
+      experienceLevel: job.experience_level,
+      skills: job.skills,
+      description: job.description,
+      structuredDetails: job.structured_details,
+      applicationDeadline: job.application_deadline,
+    });
+
     res.json({
       data: {
         ...job,
+        skills: classified.skills,
+        workArrangement: classified.workArrangement,
+        compensation: classified.compensation,
+        employmentType: classified.employmentType,
+        applicationDeadline: classified.applicationDeadline,
+        structuredDetails: classified.structuredDetails,
         visibility: job.visibility || (job.owner_user_id ? "PRIVATE" : "GLOBAL"),
         createdByRole: job.created_by_role || (job.owner_user_id ? "USER" : "ADMIN"),
         sourceType: inferSourceType(job),

@@ -38,6 +38,30 @@ export interface EngineJobMatchExplanation {
   skill_boost?: number;
 }
 
+export interface StructuredJobDetailsInfo {
+  employmentType?: string | null;
+  duration?: string | null;
+  openings?: string | null;
+  experienceLevel?: string | null;
+  department?: string | null;
+  location?: string | null;
+  applicationDeadline?: string | null;
+  startDate?: string | null;
+}
+
+export interface StructuredJobDetails {
+  overview?: string | null;
+  requiredSkills?: string[];
+  qualificationsAndEligibility?: string[];
+  responsibilities?: string[];
+  requiredDocuments?: string[];
+  benefitsAndPerks?: string[];
+  workArrangement?: string | null;
+  compensation?: string | null;
+  jobDetails?: StructuredJobDetailsInfo | null;
+  additionalInformation?: string[];
+}
+
 export interface EngineJob {
   id: number; // BigInt on the backend, safely a plain number after lib/prisma.js's BigInt.prototype.toJSON patch
   company_id: number | null;
@@ -47,12 +71,18 @@ export interface EngineJob {
   location: string | null;
   remote_type: string | null;
   remoteType?: string | null;
+  workArrangement?: string | null;
   experience_level?: string | null;
   experienceLevel?: string | null;
   job_type?: string | null;
   jobType?: string | null;
+  employmentType?: string | null;
   salary_text?: string | null;
   salaryText?: string | null;
+  compensation?: string | null;
+  applicationDeadline?: string | null;
+  applyUrl?: string | null;
+  structuredDetails?: StructuredJobDetails | null;
   skills?: string[];
   visibility?: 'GLOBAL' | 'PRIVATE' | string;
   createdByRole?: 'ADMIN' | 'USER' | string;

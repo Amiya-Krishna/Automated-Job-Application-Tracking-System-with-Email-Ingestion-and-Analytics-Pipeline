@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const prisma = require("../lib/prisma");
 const { visibleJobsWhere, isAdminRole } = require("../services/visibility");
+const { classifyJobInformation } = require("../services/jobClassifier");
 
 const parseId = (v) => {
   const n = Number(v);
@@ -50,11 +51,30 @@ router.get("/", async (req, res) => {
     for (const r of savedRows) {
       const job = jobById.get(String(r.jobId));
       if (!job) continue;
+      const classified = classifyJobInformation({
+        title: job.title,
+        company: job.companies?.name,
+        location: job.location,
+        remoteType: job.remote_type,
+        salaryText: job.salary_text,
+        jobType: job.job_type,
+        experienceLevel: job.experience_level,
+        skills: job.skills,
+        description: job.description,
+        structuredDetails: job.structured_details,
+        applicationDeadline: job.application_deadline,
+      });
       data.push({
         bookmarkId: r.id,
         savedAt: r.createdAt,
         jobId: Number(r.jobId),
         ...job,
+        skills: classified.skills,
+        workArrangement: classified.workArrangement,
+        compensation: classified.compensation,
+        employmentType: classified.employmentType,
+        applicationDeadline: classified.applicationDeadline,
+        structuredDetails: classified.structuredDetails,
         visibility: job.visibility || (job.owner_user_id ? "PRIVATE" : "GLOBAL"),
         createdByRole: job.created_by_role || (job.owner_user_id ? "USER" : "ADMIN"),
         isBookmarked: true,

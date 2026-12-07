@@ -40,6 +40,8 @@ async function bridgeTrackedJobToEngine(trackedJob, { role = "user", forceSync =
     jobType: trackedJob.jobType || null,
     salaryText: trackedJob.salaryText || null,
     skills: trackedJob.skills || [],
+    structuredDetails: trackedJob.structuredDetails || null,
+    applicationDeadline: trackedJob.applicationDeadline || null,
     sourceName: ownership.sourceName,
     sourceType: ownership.sourceType,
     platform: ownership.platform,

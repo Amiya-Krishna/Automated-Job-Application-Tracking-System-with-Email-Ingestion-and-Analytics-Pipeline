@@ -29,7 +29,14 @@ const REMINDER_TYPES = [
   { value: "application_deadline", label: "Application deadline" },
 ];
 
-function JobDetailModal({ jobId, onClose, onUpdated }) {
+function formatDetailDeadline(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+function JobDetailModal({ jobId, initialOpportunity = null, onClose, onUpdated }) {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState("Interested");
@@ -47,6 +54,31 @@ function JobDetailModal({ jobId, onClose, onUpdated }) {
   const [savingRem, setSavingRem] = useState(false);
 
   useEffect(() => {
+    if (initialOpportunity && !jobId) {
+      setDetail({
+        id: initialOpportunity.engineJobId || `opp-${initialOpportunity.id}`,
+        isPreviewOpportunity: true,
+        title: initialOpportunity.title,
+        companies: { name: initialOpportunity.company },
+        location: initialOpportunity.location,
+        remote_type: initialOpportunity.workArrangement,
+        workArrangement: initialOpportunity.workArrangement,
+        salary_text: initialOpportunity.compensation,
+        compensation: initialOpportunity.compensation,
+        job_type: initialOpportunity.employmentType,
+        employmentType: initialOpportunity.employmentType,
+        skills: initialOpportunity.skills || [],
+        applicationDeadline: initialOpportunity.applicationDeadline,
+        structuredDetails: initialOpportunity.structuredDetails || null,
+        source_url: initialOpportunity.applyUrl || initialOpportunity.originalUrl || null,
+        applyUrl: initialOpportunity.applyUrl || null,
+        applyUrlStatus: initialOpportunity.applyUrlStatus || null,
+        description: initialOpportunity.structuredDetails?.overview || initialOpportunity.emailSubject || "",
+        visibility: "PRIVATE",
+      });
+      setLoading(false);
+      return;
+    }
     if (!jobId) return;
     let live = true;
     setLoading(true);
@@ -75,9 +107,9 @@ function JobDetailModal({ jobId, onClose, onUpdated }) {
         if (live) setLoading(false);
       });
     return () => { live = false; };
-  }, [jobId, onClose]);
+  }, [jobId, initialOpportunity, onClose]);
 
-  if (!jobId) return null;
+  if (!jobId && !initialOpportunity) return null;
 
   const toggleBookmark = async () => {
     if (!detail) return;
@@ -184,8 +216,29 @@ function JobDetailModal({ jobId, onClose, onUpdated }) {
     }
   };
 
-  const postingUrl = detail ? safeWebUrl(detail.source_url) : null;
+  const postingUrl = detail ? safeWebUrl(detail.applyUrl || detail.source_url) : null;
   const isGlobal = detail ? (detail.visibility || (detail.owner_user_id ? "PRIVATE" : "GLOBAL")) === "GLOBAL" : true;
+  const sd = detail?.structuredDetails || {};
+  const jd = sd.jobDetails || {};
+  const requiredSkills = Array.isArray(sd.requiredSkills) && sd.requiredSkills.length ? sd.requiredSkills : (detail?.skills || []);
+  const qualifications = Array.isArray(sd.qualificationsAndEligibility) ? sd.qualificationsAndEligibility : [];
+  const responsibilities = Array.isArray(sd.responsibilities) ? sd.responsibilities : [];
+  const requiredDocuments = Array.isArray(sd.requiredDocuments) ? sd.requiredDocuments : [];
+  const benefitsAndPerks = Array.isArray(sd.benefitsAndPerks) ? sd.benefitsAndPerks : [];
+  const workArrangement = sd.workArrangement || detail?.workArrangement || detail?.remote_type || null;
+  const compensation = sd.compensation || detail?.compensation || detail?.salary_text || null;
+  const additionalInformation = Array.isArray(sd.additionalInformation) ? sd.additionalInformation : [];
+  const overviewText = sd.overview || (!responsibilities.length && !qualifications.length ? detail?.description : null);
+  const deadlineFormatted = formatDetailDeadline(detail?.applicationDeadline || jd.applicationDeadline);
+  const jobDetailsMeta = [
+    { label: "Employment Type", value: jd.employmentType || detail?.employmentType || detail?.job_type },
+    { label: "Experience Level", value: jd.experienceLevel || detail?.experience_level },
+    { label: "Location", value: jd.location || detail?.location },
+    { label: "Duration", value: jd.duration },
+    { label: "Openings", value: jd.openings },
+    { label: "Department", value: jd.department },
+    { label: "Application Deadline", value: deadlineFormatted },
+  ].filter((item) => item.value);
 
   return (
     <div
@@ -226,17 +279,19 @@ function JobDetailModal({ jobId, onClose, onUpdated }) {
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={toggleBookmark}
-                  className={`rounded-xl border px-3 py-2 text-xs font-bold ${
-                    detail.isBookmarked
-                      ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-                      : "border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200"
-                  }`}
-                >
-                  {detail.isBookmarked ? "★ Saved" : "☆ Save"}
-                </button>
+                {!detail.isPreviewOpportunity && (
+                  <button
+                    type="button"
+                    onClick={toggleBookmark}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold ${
+                      detail.isBookmarked
+                        ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                        : "border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                    }`}
+                  >
+                    {detail.isBookmarked ? "★ Saved" : "☆ Save"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onClose}
@@ -248,7 +303,7 @@ function JobDetailModal({ jobId, onClose, onUpdated }) {
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               {postingUrl && (
                 <a
                   href={postingUrl}
@@ -256,38 +311,139 @@ function JobDetailModal({ jobId, onClose, onUpdated }) {
                   rel="noopener noreferrer"
                   className="rounded-xl bg-slate-950 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-cyan-600"
                 >
-                  Open original posting ↗
+                  Apply Now (External) ↗
                 </a>
               )}
-              <Link
-                to={`/tailor?job=engine-${detail.id}`}
-                className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-2 text-xs font-semibold text-cyan-800 hover:bg-cyan-100 dark:border-cyan-900 dark:bg-cyan-950/50 dark:text-cyan-300"
-              >
-                Tailor Resume for this Role
-              </Link>
+              {!detail.isPreviewOpportunity && (
+                <Link
+                  to={`/tailor?job=engine-${detail.id}`}
+                  className="rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-2 text-xs font-semibold text-cyan-800 hover:bg-cyan-100 dark:border-cyan-900 dark:bg-cyan-950/50 dark:text-cyan-300"
+                >
+                  Tailor Resume for this Role
+                </Link>
+              )}
             </div>
 
-            {detail.skills?.length > 0 && (
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Skills</p>
+            {/* 1. Overview & Job Details */}
+            {(overviewText || jobDetailsMeta.length > 0) && (
+              <section aria-label="Overview" className="space-y-3">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Overview</p>
+                {jobDetailsMeta.length > 0 && (
+                  <div className="grid grid-cols-1 gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 sm:grid-cols-2 lg:grid-cols-3 dark:border-slate-800 dark:bg-slate-800/40">
+                    {jobDetailsMeta.map((m) => (
+                      <div key={m.label}>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{m.label}</p>
+                        <p className="text-xs font-bold text-slate-800 dark:text-slate-200">{m.value}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {overviewText && (
+                  <div className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-2xl border border-slate-100 bg-slate-50 p-4 text-sm leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                    {overviewText}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* 2. Required Skills */}
+            {requiredSkills.length > 0 && (
+              <section aria-label="Required Skills">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Required Skills</p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {detail.skills.map((s) => (
-                    <span key={s} className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  {requiredSkills.map((s) => (
+                    <span key={s} className="rounded-full bg-cyan-50 px-2.5 py-1 text-xs font-semibold text-cyan-800 ring-1 ring-cyan-200 dark:bg-cyan-950/60 dark:text-cyan-200 dark:ring-cyan-900">
                       {s}
                     </span>
                   ))}
                 </div>
+              </section>
+            )}
+
+            {/* 3. Qualifications and Eligibility */}
+            {qualifications.length > 0 && (
+              <section aria-label="Qualifications and Eligibility">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Qualifications and Eligibility</p>
+                <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-slate-700 dark:text-slate-300">
+                  {qualifications.map((q) => (
+                    <li key={q}>{q}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {/* 4. Responsibilities */}
+            {responsibilities.length > 0 && (
+              <section aria-label="Responsibilities">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Responsibilities</p>
+                <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-slate-700 dark:text-slate-300">
+                  {responsibilities.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {/* 5. Required Documents */}
+            {requiredDocuments.length > 0 && (
+              <section aria-label="Required Documents">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Required Documents</p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {requiredDocuments.map((d) => (
+                    <span key={d} className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-900">
+                      {d}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* 6. Benefits and Perks */}
+            {benefitsAndPerks.length > 0 && (
+              <section aria-label="Benefits and Perks">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Benefits and Perks</p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {benefitsAndPerks.map((b) => (
+                    <span key={b} className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:ring-emerald-900">
+                      {b}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* 7. Work Arrangement & 8. Compensation */}
+            {(workArrangement || compensation) && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {workArrangement && (
+                  <section aria-label="Work Arrangement" className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-800/40">
+                    <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Work Arrangement</p>
+                    <p className="mt-1 text-sm font-semibold text-slate-800 dark:text-slate-100">{workArrangement}</p>
+                  </section>
+                )}
+                {compensation && (
+                  <section aria-label="Compensation" className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-800/40">
+                    <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Compensation</p>
+                    <p className="mt-1 text-sm font-semibold text-emerald-700 dark:text-emerald-300">{compensation}</p>
+                  </section>
+                )}
               </div>
             )}
 
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Job Description</p>
-              <div className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-2xl border border-slate-100 bg-slate-50 p-4 text-sm leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                {detail.description || "No description available."}
-              </div>
-            </div>
+            {/* 9. Additional Information */}
+            {additionalInformation.length > 0 && (
+              <section aria-label="Additional Information">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Additional Information</p>
+                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600 dark:text-slate-300">
+                  {additionalInformation.map((info) => (
+                    <li key={info}>{info}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
 
             {/* Track Application */}
+            {!detail.isPreviewOpportunity && (
             <form onSubmit={saveTracking} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40">
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Track Application</h3>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -321,8 +477,10 @@ function JobDetailModal({ jobId, onClose, onUpdated }) {
                 {savingTrack ? "Saving..." : detail.trackedJob ? "Update Application" : "Start Tracking"}
               </button>
             </form>
+            )}
 
             {/* Private Notes & Follow-up Reminders */}
+            {!detail.isPreviewOpportunity && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Private Notes</h3>
@@ -413,6 +571,7 @@ function JobDetailModal({ jobId, onClose, onUpdated }) {
                 </ul>
               </div>
             </div>
+            )}
           </div>
         )}
       </div>

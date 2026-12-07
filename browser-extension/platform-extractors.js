@@ -52,23 +52,57 @@
     return null;
   }
 
-  function allTexts(root, selectors, { max = MAX_SKILLS, maxLen = 60 } = {}) {
+  const NON_SKILL_ITEM_RE =
+    /^(?:certific(?:ate|ation)s?(?:\s+provided|\s+of\s+completion)?|letter\s+of\s+recommendation(?:\s+(?:provided|required))?|lor(?:\s+(?:provided|required))?|work\s*from\s*home|wfh|remote|hybrid|on-?site|in-?office|flexible\s+(?:work(?:ing)?\s+)?hours|5\s+days\s+a\s+week|five\s+days\s+a\s+week|informal\s+dress\s+code|free\s+snacks(?:\s*&?\s*beverages)?|health\s+insurance|paid\s+training|mentorship|pre-?placement\s+offer|ppo|job\s+offer|perks?|benefits?|other\s+benefits?|resume(?:\s+required)?|cv(?:\s+required)?|cover\s+letter(?:\s+required)?|portfolio(?:\s+required)?|transcripts?(?:\s+required)?|unpaid|stipend|salary|negotiable|not\s+disclosed|competitive|full[- ]?time|part[- ]?time|internship|b\.?\s?tech(?:\s+required)?|m\.?\s?tech|bachelor(?:'s)?|master(?:'s)?)$/i;
+
+  function filterSkillTokens(items) {
+    const out = [];
+    const seen = new Set();
+    for (const raw of items || []) {
+      const t = clean(raw);
+      if (!t || t.length > 60) continue;
+      if (NON_SKILL_ITEM_RE.test(t)) continue;
+      if (/(?:₹|rs\.?|inr|\$|€|£)\s*\d|\b\d+\s*(?:lpa|lacs?|lakhs?|\/month|per\s+month|openings?)\b/i.test(t)) continue;
+      if (/\b(?:apply\s+by|deadline|letter\s+of\s+recommendation|certificate\s+(?:provided|required)|resume\s+required)\b/i.test(t)) continue;
+      const k = t.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(t);
+      }
+      if (out.length >= MAX_SKILLS) break;
+    }
+    return out;
+  }
+
+  function isInsidePerksContainer(node) {
+    if (!node || !node.closest) return false;
+    const container = node.closest(".round_tabs_container");
+    if (!container) return false;
+    const prev = container.previousElementSibling;
+    if (prev && /\b(?:perks?|benefits?|rewards?|additional)\b/i.test(text(prev))) return true;
+    return false;
+  }
+
+  function allTexts(root, selectors, { max = MAX_SKILLS, maxLen = 60, filterSkills = false } = {}) {
     const out = [];
     const seen = new Set();
     for (const sel of selectors) {
       let nodes = [];
       try { nodes = root.querySelectorAll(sel); } catch (e) { continue; }
       for (const n of nodes) {
+        if (filterSkills && isInsidePerksContainer(n)) continue;
         const t = text(n);
         const k = t.toLowerCase();
         if (!t || t.length > maxLen || seen.has(k)) continue;
         seen.add(k);
         out.push(t);
-        if (out.length >= max) return out;
+        if (out.length >= max) break;
       }
-      if (out.length) return out;
+      if (out.length) {
+        return filterSkills ? filterSkillTokens(out) : out;
+      }
     }
-    return out;
+    return filterSkills ? filterSkillTokens(out) : out;
   }
 
   const BLOCK = new Set(["P", "DIV", "UL", "OL", "H1", "H2", "H3", "H4", "H5", "H6", "TR", "SECTION", "ARTICLE", "HEADER", "FOOTER", "BLOCKQUOTE", "TABLE"]);
@@ -290,7 +324,7 @@
         location: ["#location_names a", "#location_names span", ".location_link", ".locations a"],
         salary: [".stipend_container .stipend", ".salary_container .salary", ".stipend", ".salary"],
         description: [".internship_details .text-container", ".text-container", "#about_internship", ".internship_details"],
-        skills: [".round_tabs_container .round_tabs", ".skills_heading + .round_tabs_container .round_tabs", "span.round_tabs", ".round_tabs"],
+        skills: [".skills_heading + .round_tabs_container .round_tabs", ".round_tabs_container .round_tabs", "span.round_tabs", ".round_tabs"],
         titleFromDocTitle: (t) => { const m = t.match(/^(.+?)\s+at\s+(.+?)(?:\s*[|\-–]\s*Internshala.*)?$/i); return m ? { title: m[1], company: m[2] } : null; },
       },
       listCard: ["div.individual_internship", "div.internship_meta", "div[internshipid]", "div[data-internship_id]"],
@@ -412,7 +446,7 @@
     out.location = firstText(doc, D.location);
     const salaryEl = firstText(doc, D.salary);
     out.salaryText = salaryFromElementText(salaryEl);
-    out.skills = allTexts(doc, D.skills);
+    out.skills = allTexts(doc, D.skills, { filterSkills: true });
     const descEl = firstEl(doc, D.description);
     if (descEl) {
       const structured = structuredText(descEl, view);
@@ -427,7 +461,7 @@
       out.company = out.company || ld.company;
       out.location = out.location || ld.location;
       out.salaryText = out.salaryText || ld.salaryText;
-      if (!out.skills.length) out.skills = ld.skills;
+      if (!out.skills.length) out.skills = filterSkillTokens(ld.skills);
       out.employmentType = ld.employmentType;
       out.postedAt = ld.postedAt;
       if (!out.descriptionStructured && ld.descriptionHtml) {
@@ -517,7 +551,7 @@
         sourceUrl: (P.canonicalUrl && P.canonicalUrl(u)) || stripQuery(abs),
         externalJobId: P.idFromUrl(u) || "",
         salaryText: salaryFromElementText(firstText(card, L.salary)) || findSalary(cardText),
-        skills: allTexts(card, L.skills),
+        skills: allTexts(card, L.skills, { filterSkills: true }),
         description: firstText(card, L.description || []),
       });
     }
@@ -529,6 +563,6 @@
     detectPlatform,
     extractDetail,
     extractList,
-    helpers: { clean, text, firstText, firstEl, allTexts, structuredText, htmlToText, findSalary, salaryFromElementText, findContactEmail, fromJsonLd, readJsonLd, absUrl, stripQuery },
+    helpers: { clean, text, firstText, firstEl, allTexts, filterSkillTokens, structuredText, htmlToText, findSalary, salaryFromElementText, findContactEmail, fromJsonLd, readJsonLd, absUrl, stripQuery },
   };
 });

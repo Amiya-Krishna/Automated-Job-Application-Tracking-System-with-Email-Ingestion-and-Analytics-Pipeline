@@ -1,4 +1,5 @@
 import * as WebBrowser from 'expo-web-browser';
+import { useQuery } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
@@ -18,7 +19,9 @@ import { useJobNotes, useNoteMutations } from '@/hooks/use-notes';
 import { useReminderMutations } from '@/hooks/use-reminders';
 import { useSavedJobs } from '@/hooks/use-saved-jobs';
 import { useTheme } from '@/hooks/use-theme';
+import { getGmailOpportunity, saveGmailOpportunity, trackGmailOpportunity } from '@/services/gmail';
 import { ApiError } from '@/types/api';
+import type { EngineJob, StructuredJobDetails } from '@/types/jobs';
 import { formatDate, formatPercent } from '@/utils/format';
 
 function SkillChips({ label, skills, tone }: { label: string; skills: string[]; tone: 'tint' | 'textSecondary' }) {
@@ -27,7 +30,7 @@ function SkillChips({ label, skills, tone }: { label: string; skills: string[]; 
 
   return (
     <ThemedView style={styles.skillGroup}>
-      <ThemedText type="small" themeColor="textSecondary">
+      <ThemedText type="smallBold" themeColor="textSecondary">
         {label}
       </ThemedText>
       <ThemedView style={styles.skillRow}>
@@ -48,26 +51,97 @@ function SkillChips({ label, skills, tone }: { label: string; skills: string[]; 
   );
 }
 
+function BulletSection({ title, items }: { title: string; items: string[] }) {
+  if (!items || items.length === 0) return null;
+  return (
+    <ThemedView type="backgroundElement" style={styles.sectionCard}>
+      <ThemedText type="smallBold">{title}</ThemedText>
+      <View style={styles.bulletList}>
+        {items.map((item) => (
+          <ThemedText key={item} type="small">
+            • {item}
+          </ThemedText>
+        ))}
+      </View>
+    </ThemedView>
+  );
+}
+
+function formatDeadlineDisplay(value?: string | null): string | null {
+  if (!value) return null;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
 export default function JobDetailScreen() {
   const theme = useTheme();
-  const { isAdmin, can } = useAuth();
+  const { isAdmin, can, status } = useAuth();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const jobId = Number(id);
+  const rawId = String(id ?? '');
+  const isGmailPreview = rawId.startsWith('gmail-');
+  const gmailOppId = isGmailPreview ? Number(rawId.slice('gmail-'.length)) : NaN;
+  const jobId = !isGmailPreview ? Number(rawId) : NaN;
 
-  const { data: job, isLoading, isError, error, refetch } = useJob(jobId);
+  const engineQ = useJob(jobId);
+  const gmailOppQ = useQuery({
+    queryKey: ['gmail', 'opportunity', gmailOppId],
+    queryFn: () => getGmailOpportunity(gmailOppId),
+    enabled: status === 'authenticated' && isGmailPreview && Number.isFinite(gmailOppId),
+  });
+
+  const job: EngineJob | undefined = useMemo(() => {
+    if (!isGmailPreview) return engineQ.data;
+    const opp = gmailOppQ.data;
+    if (!opp) return undefined;
+    return {
+      id: opp.engineJobId ?? opp.id,
+      company_id: null,
+      title: opp.title,
+      normalized_title: opp.title.toLowerCase(),
+      description: opp.structuredDetails?.overview || opp.emailSubject || '',
+      location: opp.location,
+      remote_type: opp.workArrangement,
+      workArrangement: opp.workArrangement,
+      job_type: opp.employmentType,
+      employmentType: opp.employmentType,
+      salary_text: opp.compensation,
+      compensation: opp.compensation,
+      skills: opp.skills,
+      applicationDeadline: opp.applicationDeadline,
+      applyUrl: opp.applyUrl || opp.originalUrl,
+      structuredDetails: opp.structuredDetails ?? null,
+      source_id: null,
+      source_url: opp.applyUrl || opp.originalUrl || '',
+      external_job_id: opp.gmailMessageId,
+      canonical_job_id: null,
+      status: opp.status,
+      posted_at: opp.receivedAt,
+      scraped_at: opp.receivedAt,
+      content_hash: opp.fingerprint,
+      companies: { name: opp.company },
+      job_sources: opp.sourceName ? { name: opp.sourceName } : null,
+      match_scores: [],
+    };
+  }, [isGmailPreview, engineQ.data, gmailOppQ.data]);
+
+  const isLoading = isGmailPreview ? gmailOppQ.isLoading : engineQ.isLoading;
+  const isError = isGmailPreview ? gmailOppQ.isError : engineQ.isError;
+  const error = isGmailPreview ? gmailOppQ.error : engineQ.error;
+  const refetch = isGmailPreview ? gmailOppQ.refetch : engineQ.refetch;
+
   const applications = useApplications();
   const applyMutation = useApplyToEngineJob();
   const trackMutation = useTrackEngineJob();
   const { isSaved, toggleSaved } = useSavedJobs();
-  const notesQ = useJobNotes(!isAdmin ? { jobId } : undefined);
+  const notesQ = useJobNotes(!isAdmin && !isGmailPreview ? { jobId } : undefined);
   const noteMutations = useNoteMutations();
   const reminderMutations = useReminderMutations();
   const adminMutations = useAdminJobMutations();
   const [applyError, setApplyError] = useState<string | null>(null);
   const [noteInput, setNoteInput] = useState('');
+  const [oppBusy, setOppBusy] = useState(false);
 
-  // Cross-references the already-fetched applications list to avoid
-  // re-queuing a job the user already applied to from this screen.
   const alreadyTracked = useMemo(
     () => applications.data?.find((item) => item.engineJobId === String(jobId)) ?? null,
     [applications.data, jobId],
@@ -87,18 +161,50 @@ export default function JobDetailScreen() {
     );
   }
 
+  const sd: StructuredJobDetails = job.structuredDetails ?? {};
+  const jd = sd.jobDetails ?? {};
   const score = job.match_scores?.[0]?.score ?? null;
   const explanation = job.match_scores?.[0]?.explanation;
   const matchedSkills = Array.isArray(explanation?.matched_skills) ? explanation.matched_skills : [];
   const missingSkills = Array.isArray(explanation?.missing_skills) ? explanation.missing_skills : [];
-  const sourceName = job.job_sources?.name ?? undefined;
   const postedDate = job.posted_at ? formatDate(job.posted_at) : null;
   const trackedRefId = alreadyTracked?.trackedJobId ?? job.trackedJob?.id ?? null;
-  const bookmarked = isSaved(jobId, job.isBookmarked);
-  const salaryText = job.salary_text ?? job.salaryText;
-  const levelText = job.experience_level ?? job.experienceLevel;
-  const typeText = job.job_type ?? job.jobType;
-  const jobSkills = Array.isArray(job.skills) ? job.skills : [];
+  const bookmarked = !isGmailPreview && isSaved(jobId, job.isBookmarked);
+
+  const requiredSkills = Array.isArray(sd.requiredSkills) && sd.requiredSkills.length
+    ? sd.requiredSkills
+    : Array.isArray(job.skills)
+      ? job.skills
+      : [];
+  const qualifications = Array.isArray(sd.qualificationsAndEligibility) ? sd.qualificationsAndEligibility : [];
+  const responsibilities = Array.isArray(sd.responsibilities) ? sd.responsibilities : [];
+  const requiredDocuments = Array.isArray(sd.requiredDocuments) ? sd.requiredDocuments : [];
+  const benefitsAndPerks = Array.isArray(sd.benefitsAndPerks) ? sd.benefitsAndPerks : [];
+  const workArrangement = sd.workArrangement ?? job.workArrangement ?? job.remote_type ?? null;
+  const compensation = sd.compensation ?? job.compensation ?? job.salary_text ?? job.salaryText ?? null;
+  const additionalInformation = Array.isArray(sd.additionalInformation) ? sd.additionalInformation : [];
+  const employmentType = jd.employmentType ?? job.employmentType ?? job.job_type ?? job.jobType ?? null;
+  const levelText = jd.experienceLevel ?? job.experience_level ?? job.experienceLevel ?? null;
+  const deadlineText = formatDeadlineDisplay(job.applicationDeadline ?? jd.applicationDeadline);
+  const overviewText = sd.overview || (!responsibilities.length && !qualifications.length ? job.description : null);
+
+  const overviewMeta = [
+    employmentType ? `Type: ${employmentType}` : null,
+    levelText ? `Level: ${levelText}` : null,
+    jd.duration ? `Duration: ${jd.duration}` : null,
+    jd.openings ? `Openings: ${jd.openings}` : null,
+    jd.department ? `Department: ${jd.department}` : null,
+    jd.location || job.location ? `Location: ${jd.location || job.location}` : null,
+    deadlineText ? `Deadline: ${deadlineText}` : null,
+    postedDate ? `Posted: ${postedDate}` : null,
+  ].filter(Boolean) as string[];
+
+  const externalApplyUrl =
+    job.applyUrl && /^https?:\/\//i.test(job.applyUrl)
+      ? job.applyUrl
+      : job.source_url && /^https?:\/\//i.test(job.source_url)
+        ? job.source_url
+        : null;
 
   const handleAddNote = async () => {
     if (!noteInput.trim()) return;
@@ -150,15 +256,40 @@ export default function JobDetailScreen() {
         if (result.trackedJobId) {
           router.replace({ pathname: '/application/[id]', params: { id: String(result.trackedJobId) } });
         } else {
-          // Extremely unlikely per applyRoutes.js (it always creates or
-          // updates a TrackedJob before responding), but handled rather
-          // than assumed away — see POST /:jobId's `trackedJobId: trackedJob?.id ?? null`.
           Alert.alert('Application queued', 'Check the Applications tab shortly.');
           router.back();
         }
       },
       onError: (err) => setApplyError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.'),
     });
+  };
+
+  const handleSaveGmailOpp = async () => {
+    if (!Number.isFinite(gmailOppId)) return;
+    setOppBusy(true);
+    try {
+      await saveGmailOpportunity(gmailOppId);
+      Alert.alert('Saved', 'Job added to Saved Jobs.');
+      await gmailOppQ.refetch();
+    } catch (err) {
+      Alert.alert('Save failed', err instanceof ApiError ? err.message : 'Unable to save opportunity.');
+    } finally {
+      setOppBusy(false);
+    }
+  };
+
+  const handleTrackGmailOpp = async () => {
+    if (!Number.isFinite(gmailOppId)) return;
+    setOppBusy(true);
+    try {
+      await trackGmailOpportunity(gmailOppId, 'Interested');
+      Alert.alert('Tracked', 'Added to your job tracker.');
+      await gmailOppQ.refetch();
+    } catch (err) {
+      Alert.alert('Track failed', err instanceof ApiError ? err.message : 'Unable to track opportunity.');
+    } finally {
+      setOppBusy(false);
+    }
   };
 
   return (
@@ -170,9 +301,8 @@ export default function JobDetailScreen() {
               <ThemedText type="default" style={styles.jobTitle}>
                 {job.title}
               </ThemedText>
-              <ThemedText type="small" themeColor="textSecondary">
+              <ThemedText type="smallBold" themeColor="textSecondary">
                 {job.companies?.name ?? 'Unknown company'}
-                {job.location ? ` · ${job.location}` : ''}
               </ThemedText>
             </ThemedView>
             {score !== null ? (
@@ -184,24 +314,9 @@ export default function JobDetailScreen() {
             ) : null}
           </ThemedView>
 
-          {((!isAdmin && job.visibility) || job.remote_type || levelText || typeText || sourceName || postedDate) ? (
+          {[workArrangement, employmentType, compensation].filter(Boolean).length > 0 ? (
             <ThemedText type="small" themeColor="textSecondary">
-              {[
-                !isAdmin && job.visibility ? (job.visibility === 'GLOBAL' ? 'Global Job' : 'Personal Job') : null,
-                job.remote_type,
-                levelText,
-                typeText,
-                sourceName,
-                postedDate ? `Posted ${postedDate}` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </ThemedText>
-          ) : null}
-
-          {salaryText ? (
-            <ThemedText type="smallBold" themeColor="tint">
-              Compensation: {salaryText}
+              {[workArrangement, employmentType, compensation].filter(Boolean).join(' · ')}
             </ThemedText>
           ) : null}
 
@@ -213,7 +328,37 @@ export default function JobDetailScreen() {
             </ThemedView>
           ) : null}
 
-          {isAdmin ? (
+          {externalApplyUrl ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => WebBrowser.openBrowserAsync(externalApplyUrl)}
+              style={[styles.primaryButton, { backgroundColor: theme.tint }]}>
+              <ThemedText type="smallBold" style={styles.primaryButtonText}>
+                Apply Now (External) ↗
+              </ThemedText>
+            </Pressable>
+          ) : null}
+
+          {isGmailPreview ? (
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Button
+                label={gmailOppQ.data?.status === 'saved' ? 'Saved ★' : 'Save Job ☆'}
+                variant="secondary"
+                grow
+                loading={oppBusy}
+                onPress={() => void handleSaveGmailOpp()}
+              />
+              {!isAdmin ? (
+                <Button
+                  label={gmailOppQ.data?.status === 'applied' ? 'Tracked' : 'Track Job'}
+                  variant="secondary"
+                  grow
+                  loading={oppBusy}
+                  onPress={() => void handleTrackGmailOpp()}
+                />
+              ) : null}
+            </View>
+          ) : isAdmin ? (
             can('adminJobs') ? (
               <Button
                 label="Remove from System Catalog"
@@ -234,8 +379,8 @@ export default function JobDetailScreen() {
                       params: { id: String(trackedRefId) },
                     })
                   }
-                  style={[styles.primaryButton, { backgroundColor: theme.tint }]}>
-                  <ThemedText type="smallBold" style={styles.primaryButtonText}>
+                  style={[styles.primaryButton, { backgroundColor: theme.backgroundSelected, borderWidth: 1, borderColor: theme.tint }]}>
+                  <ThemedText type="smallBold" themeColor="tint">
                     {alreadyTracked?.status || job.trackedJob?.status || 'Tracked'} · View in Tracker
                   </ThemedText>
                 </Pressable>
@@ -293,27 +438,69 @@ export default function JobDetailScreen() {
             </>
           )}
 
-          {job.source_url ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => WebBrowser.openBrowserAsync(job.source_url)}
-              style={styles.linkRow}>
-              <ThemedText type="linkPrimary">View original posting ↗</ThemedText>
-            </Pressable>
-          ) : null}
-
           {!isAdmin && (matchedSkills.length > 0 || missingSkills.length > 0) ? (
-            <ThemedView type="backgroundElement" style={styles.matchSection}>
+            <ThemedView type="backgroundElement" style={styles.sectionCard}>
               <ThemedText type="smallBold">Why this match</ThemedText>
               <SkillChips label="Skills you have" skills={matchedSkills} tone="tint" />
               <SkillChips label="Skills in the posting you don't list" skills={missingSkills} tone="textSecondary" />
             </ThemedView>
           ) : null}
 
-          {jobSkills.length > 0 ? <SkillChips label="Extracted skills" skills={jobSkills} tone="textSecondary" /> : null}
+          {/* 1. Overview */}
+          {(overviewText || overviewMeta.length > 0) ? (
+            <ThemedView type="backgroundElement" style={styles.sectionCard}>
+              <ThemedText type="smallBold">Overview</ThemedText>
+              {overviewMeta.map((line) => (
+                <ThemedText key={line} type="caption" themeColor="textSecondary">
+                  {line}
+                </ThemedText>
+              ))}
+              {overviewText ? <ThemedText type="small">{overviewText}</ThemedText> : null}
+            </ThemedView>
+          ) : null}
 
-          {!isAdmin && can('jobNotes') ? (
-            <ThemedView type="backgroundElement" style={styles.matchSection}>
+          {/* 2. Required Skills */}
+          {requiredSkills.length > 0 ? (
+            <SkillChips label="Required Skills" skills={requiredSkills} tone="tint" />
+          ) : null}
+
+          {/* 3. Qualifications and Eligibility */}
+          <BulletSection title="Qualifications and Eligibility" items={qualifications} />
+
+          {/* 4. Responsibilities */}
+          <BulletSection title="Responsibilities" items={responsibilities} />
+
+          {/* 5. Required Documents */}
+          {requiredDocuments.length > 0 ? (
+            <SkillChips label="Required Documents" skills={requiredDocuments} tone="textSecondary" />
+          ) : null}
+
+          {/* 6. Benefits and Perks */}
+          {benefitsAndPerks.length > 0 ? (
+            <SkillChips label="Benefits and Perks" skills={benefitsAndPerks} tone="textSecondary" />
+          ) : null}
+
+          {/* 7. Work Arrangement */}
+          {workArrangement ? (
+            <ThemedView type="backgroundElement" style={styles.sectionCard}>
+              <ThemedText type="smallBold">Work Arrangement</ThemedText>
+              <ThemedText type="small">{workArrangement}</ThemedText>
+            </ThemedView>
+          ) : null}
+
+          {/* 8. Compensation */}
+          {compensation ? (
+            <ThemedView type="backgroundElement" style={styles.sectionCard}>
+              <ThemedText type="smallBold">Compensation</ThemedText>
+              <ThemedText type="smallBold" themeColor="tint">{compensation}</ThemedText>
+            </ThemedView>
+          ) : null}
+
+          {/* 9. Additional Information */}
+          <BulletSection title="Additional Information" items={additionalInformation} />
+
+          {!isAdmin && !isGmailPreview && can('jobNotes') ? (
+            <ThemedView type="backgroundElement" style={styles.sectionCard}>
               <ThemedText type="smallBold">Private Job Notes</ThemedText>
               <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
                 <TextInput
@@ -348,11 +535,6 @@ export default function JobDetailScreen() {
               ))}
             </ThemedView>
           ) : null}
-
-          <ThemedView style={styles.descriptionBlock}>
-            <ThemedText type="smallBold">Description</ThemedText>
-            <ThemedText type="default">{job.description}</ThemedText>
-          </ThemedView>
         </ScrollView>
       </SafeAreaView>
     </ThemedView>
@@ -360,12 +542,8 @@ export default function JobDetailScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  safeArea: {
-    flex: 1,
-  },
+  container: { flex: 1 },
+  safeArea: { flex: 1 },
   content: {
     padding: Spacing.four,
     gap: Spacing.three,
@@ -419,14 +597,13 @@ const styles = StyleSheet.create({
   primaryButtonText: {
     color: '#ffffff',
   },
-  linkRow: {
-    minHeight: 44,
-    justifyContent: 'center',
-  },
-  matchSection: {
+  sectionCard: {
     borderRadius: Spacing.three,
     padding: Spacing.three,
-    gap: Spacing.three,
+    gap: Spacing.two,
+  },
+  bulletList: {
+    gap: 6,
   },
   skillGroup: {
     gap: Spacing.two,
@@ -443,9 +620,5 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: Spacing.two,
     paddingVertical: Spacing.half,
-  },
-  descriptionBlock: {
-    gap: Spacing.two,
-    backgroundColor: 'transparent',
   },
 });

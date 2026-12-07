@@ -2,6 +2,8 @@
 // skills from a job description and to compare against user_profile.skills.
 // Extend this list as you tailor the engine to your own resume/target roles.
 
+const { extractSkillsFromText } = require("./jobClassifier");
+
 const SKILLS_VOCAB = [
   "javascript", "typescript", "python", "java", "c++", "c#", "go", "rust",
   "react", "react.js", "next.js", "vue", "angular", "node.js", "express",
@@ -27,17 +29,13 @@ const SYNONYMS = {
 };
 
 function canonicalize(term) {
-  const t = term.toLowerCase().trim();
+  const t = String(term || "").toLowerCase().trim();
   return SYNONYMS[t] || t;
 }
 
 function extractSkills(text = "") {
-  const lower = text.toLowerCase();
-  const found = new Set();
-  for (const skill of SKILLS_VOCAB) {
-    if (lower.includes(skill)) found.add(canonicalize(skill));
-  }
-  return Array.from(found);
+  const extracted = extractSkillsFromText(text);
+  return Array.from(new Set(extracted.map((s) => canonicalize(s))));
 }
 
 module.exports = { SKILLS_VOCAB, extractSkills, canonicalize };

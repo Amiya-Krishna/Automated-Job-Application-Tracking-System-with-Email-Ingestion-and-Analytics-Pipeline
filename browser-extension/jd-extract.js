@@ -153,8 +153,9 @@
       try { ld = h.fromJsonLd(doc); } catch (e) { ld = null; }
       if (ld && !sameJob(ld.url, loc)) ld = null;
       const salaryText = h.salaryFromElementText(h.firstText(doc, sel.salary || [])) || (ld && ld.salaryText) || h.findSalary((desc.description || "").slice(0, 1500));
-      const domSkills = h.allTexts(doc, sel.skills || []);
-      const skills = domSkills.length ? domSkills : (ld && ld.skills) || [];
+      const domSkills = h.allTexts(doc, sel.skills || [], { filterSkills: true });
+      const rawLdSkills = (ld && ld.skills) || [];
+      const skills = domSkills.length ? domSkills : (h.filterSkillTokens ? h.filterSkillTokens(rawLdSkills) : rawLdSkills);
       const contactEmail = h.findContactEmail(desc.descriptionStructured || desc.description);
       const out = {};
       if (salaryText) out.salaryText = salaryText;

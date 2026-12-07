@@ -13,6 +13,7 @@ const {
   normalizeOrigin,
 } = require("./visibility");
 const { logSystemActivity } = require("./systemActivityService");
+const { classifyJobInformation } = require("./jobClassifier");
 
 function resolveSourceType(sourceName, explicitSourceType) {
   if (explicitSourceType && Object.values(SOURCE_TYPES).includes(explicitSourceType)) {
@@ -147,12 +148,43 @@ async function ingestJob(payload) {
     ? String(payload.platform).trim().toLowerCase().slice(0, 50)
     : normalizedPlatform || (sourceScope === "global" ? String(payload.sourceName).toLowerCase() : null);
 
+  const cleanUrl = normalizeJobUrl(payload.sourceUrl) || payload.sourceUrl || `internal://job/${Date.now()}`;
+  const cleanDescription = typeof payload.description === "string" ? payload.description : "";
+  const safePostedAt = parseSafeDate(payload.postedAt);
+
+  const classified = classifyJobInformation({
+    title: payload.title,
+    company: payload.company,
+    location: payload.location,
+    remoteType: payload.remoteType,
+    salaryText: payload.salaryText,
+    jobType: payload.jobType,
+    experienceLevel: payload.experienceLevel,
+    skills: payload.skills,
+    description: cleanDescription,
+    structuredDetails: payload.structuredDetails,
+    applicationDeadline: payload.applicationDeadline || payload.validThrough,
+    duration: payload.duration,
+    openings: payload.openings,
+    department: payload.department,
+    platform,
+  });
+
   const experienceLevel = typeof payload.experienceLevel === "string" && payload.experienceLevel.trim()
     ? payload.experienceLevel.trim().slice(0, 40)
-    : null;
+    : classified.experienceLevel
+      ? String(classified.experienceLevel).slice(0, 40)
+      : null;
   const jobType = typeof payload.jobType === "string" && payload.jobType.trim()
     ? payload.jobType.trim().slice(0, 40)
-    : null;
+    : classified.employmentType
+      ? String(classified.employmentType).slice(0, 40)
+      : null;
+  const remoteType = typeof payload.remoteType === "string" && payload.remoteType.trim()
+    ? payload.remoteType.trim().slice(0, 20)
+    : classified.workArrangement
+      ? String(classified.workArrangement).slice(0, 20)
+      : null;
 
   const conflictTarget = visibility === VISIBILITY.PRIVATE
     ? "(owner_user_id, source_id, external_job_id) WHERE owner_user_id IS NOT NULL AND deleted_at IS NULL"
@@ -160,13 +192,10 @@ async function ingestJob(payload) {
 
   const salaryText = typeof payload.salaryText === "string" && payload.salaryText.trim()
     ? payload.salaryText.trim().slice(0, 255)
-    : null;
-  const skills = Array.isArray(payload.skills)
-    ? [...new Set(payload.skills.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().slice(0, 60)))].slice(0, 30)
-    : [];
-  const cleanUrl = normalizeJobUrl(payload.sourceUrl) || payload.sourceUrl || `internal://job/${Date.now()}`;
-  const cleanDescription = typeof payload.description === "string" ? payload.description : "";
-  const safePostedAt = parseSafeDate(payload.postedAt);
+    : classified.compensation
+      ? String(classified.compensation).slice(0, 255)
+      : null;
+  const skills = classified.skills.slice(0, 30);
 
   const normalizedPayload = {
     ...payload,
@@ -217,7 +246,7 @@ async function ingestJob(payload) {
         normalizedTitle,
         cleanDescription,
         payload.location || null,
-        payload.remoteType || null,
+        remoteType,
         sourceId,
         cleanUrl,
         payload.externalJobId || null,
@@ -267,7 +296,7 @@ async function ingestJob(payload) {
       normalizedTitle,
       cleanDescription,
       payload.location || null,
-      payload.remoteType || null,
+      remoteType,
       sourceId,
       cleanUrl,
       payload.externalJobId || null,
@@ -288,6 +317,29 @@ async function ingestJob(payload) {
   const jobId = inserted.rows[0].id;
 
   await query("UPDATE jobs SET canonical_job_id = $1 WHERE id = $1", [jobId]);
+  try {
+    const provenanceEntry = Array.isArray(payload.sourceProvenance)
+      ? payload.sourceProvenance
+      : [{ sourceType, platform: platform || payload.sourceName || "unknown", url: cleanUrl, capturedAt: new Date().toISOString() }];
+    await query(
+      `UPDATE jobs
+          SET structured_details = $2::jsonb,
+              application_deadline = COALESCE($3::timestamptz, application_deadline),
+              source_provenance = CASE
+                WHEN source_provenance IS NULL OR source_provenance = '[]'::jsonb THEN $4::jsonb
+                ELSE source_provenance
+              END
+        WHERE id = $1`,
+      [
+        jobId,
+        JSON.stringify(classified.structuredDetails),
+        classified.applicationDeadline ? new Date(classified.applicationDeadline) : null,
+        JSON.stringify(provenanceEntry),
+      ],
+    );
+  } catch {
+    // Unmigrated database or SQL test mock: serialize paths also classify dynamically on read.
+  }
   await enqueueOrScoreMatch(jobId, ownerUserId, cleanDescription);
 
   await logSystemActivity({
@@ -299,7 +351,77 @@ async function ingestJob(payload) {
     summary: `${createdByRole === CREATOR_ROLE.ADMIN ? "Admin" : "User"} added ${visibility.toLowerCase()} job "${payload.title}" at ${payload.company} (${sourceType})`,
   });
 
-  return { status: "new", jobId, visibility, createdByRole, sourceType };
+  return {
+    status: "new",
+    jobId,
+    visibility,
+    createdByRole,
+    sourceType,
+    skills,
+    structuredDetails: classified.structuredDetails,
+    applicationDeadline: classified.applicationDeadline,
+  };
 }
 
-module.exports = { ingestJob };
+/**
+ * Safely reclassify existing `jobs` rows whose `skills` or `structured_details`
+ * were stored with older uncleaned extraction logic (no rows deleted).
+ */
+async function reclassifyStoredJobs({ limit = 500 } = {}) {
+  const { rows } = await query(
+    `SELECT j.id, j.title, c.name AS company_name, j.description, j.location,
+            j.remote_type, j.salary_text, j.job_type, j.experience_level, j.skills,
+            j.structured_details, j.application_deadline
+       FROM jobs j
+       LEFT JOIN companies c ON c.id = j.company_id
+      WHERE j.deleted_at IS NULL
+      ORDER BY j.id DESC
+      LIMIT $1`,
+    [limit],
+  );
+
+  let updated = 0;
+  for (const row of rows) {
+    const classified = classifyJobInformation({
+      title: row.title,
+      company: row.company_name,
+      description: row.description,
+      location: row.location,
+      remoteType: row.remote_type,
+      salaryText: row.salary_text,
+      jobType: row.job_type,
+      experienceLevel: row.experience_level,
+      skills: row.skills,
+      structuredDetails: row.structured_details,
+      applicationDeadline: row.application_deadline,
+    });
+    const prevSkills = Array.isArray(row.skills) ? row.skills : [];
+    const changed =
+      JSON.stringify(prevSkills) !== JSON.stringify(classified.skills) ||
+      !row.structured_details;
+    if (!changed) continue;
+    await query(
+      `UPDATE jobs
+          SET skills = $2::text[],
+              structured_details = $3::jsonb,
+              remote_type = COALESCE(remote_type, $4),
+              salary_text = COALESCE(salary_text, $5),
+              job_type = COALESCE(job_type, $6),
+              application_deadline = COALESCE(application_deadline, $7::timestamptz)
+        WHERE id = $1`,
+      [
+        row.id,
+        classified.skills,
+        JSON.stringify(classified.structuredDetails),
+        classified.workArrangement ? String(classified.workArrangement).slice(0, 20) : null,
+        classified.compensation ? String(classified.compensation).slice(0, 255) : null,
+        classified.employmentType ? String(classified.employmentType).slice(0, 40) : null,
+        classified.applicationDeadline ? new Date(classified.applicationDeadline) : null,
+      ],
+    );
+    updated += 1;
+  }
+  return { inspected: rows.length, updated };
+}
+
+module.exports = { ingestJob, reclassifyStoredJobs };
