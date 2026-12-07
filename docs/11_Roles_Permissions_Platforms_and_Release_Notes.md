@@ -127,6 +127,10 @@ Discovery and the extension support LinkedIn, Indeed, Naukri, Internshala, Wellf
 | `20261003000000_roles_platforms_job_details` | `users.role`, salary and skills columns |
 | `20261004000000_ownership_scopes_and_notifications` | Global vs private jobs (scope, owner, trigger, partial indexes), notification inbox |
 | `20261006000000_user_account_status` | `status`, `blocked_at`, `token_version`; `match_scores.profile_id` cascades |
+| `20261204000000_role_based_visibility_and_user_features` | Bookmarks (`saved_jobs`), saved filters, notes, reminders, application status history |
+| `20261205000000_fix_private_job_scope_trigger_order` | Orders private job scope trigger execution cleanly around owner/source assignments |
+| `20261206000000_job_history_and_soft_delete` | `deleted_at`/`deleted_by`/`deletion_reason` soft delete + `job_deletion_logs` 30-day archive & audit |
+| `20261207000000_structured_job_details_and_gmail_discovery` | `structured_details`/`application_deadline` + `gmail_opportunities` & `gmail_processed_messages` |
 
 All are additive and idempotent. Release process: `npx prisma migrate deploy` (never `migrate dev` in production), `npx prisma generate`, then restart API and worker.
 

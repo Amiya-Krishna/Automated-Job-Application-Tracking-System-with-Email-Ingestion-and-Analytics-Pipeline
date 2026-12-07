@@ -5,62 +5,23 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import JobDetailModal from "../components/JobDetailModal";
 import { EmptyState, ErrorState, LoadingSkeleton } from "../components/StateViews";
 import { useAuth } from "../context/AuthContext";
-import { formatApplicationDeadline, MONTH_NAMES } from "../utils/dates";
+import { MONTH_NAMES, formatApplicationDeadline, formatDate, formatDateTime } from "../utils/dates";
+import { SOURCE_LABELS } from "../utils/constants";
 import { safeWebUrl } from "../utils/links";
 import toast from "react-hot-toast";
 
-const SOURCE_LABELS = {
-  MANUAL: "Manual",
-  EMAIL: "Email",
-  BROWSER_EXTENSION: "Extension",
-  DISCOVERY: "Discovery",
-};
-
 const EXPANDED_STORAGE_KEY = "tt_job_history_expanded_v1";
+const FILTER_SELECT_CLS =
+  "min-h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200";
 
 function loadSessionExpanded() {
   try {
     const raw = sessionStorage.getItem(EXPANDED_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object") return parsed;
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
-    // ignore storage errors
+    return null;
   }
-  return null;
-}
-
-function saveSessionExpanded(state) {
-  try {
-    sessionStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function formatCreationDate(value) {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  });
-}
-
-function formatDateTime(value) {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }
 
 function buildJobSubline(job) {
@@ -70,7 +31,7 @@ function buildJobSubline(job) {
   const emp = typeof (job.employmentType || job.jobType) === "string" ? (job.employmentType || job.jobType).trim() : "";
   if (loc) parts.push(loc);
   if (work && (!loc || !loc.toLowerCase().includes(work.toLowerCase()))) parts.push(work);
-  if (emp && (!parts.some((p) => p.toLowerCase().includes(emp.toLowerCase())))) parts.push(emp);
+  if (emp && !parts.some((p) => p.toLowerCase().includes(emp.toLowerCase()))) parts.push(emp);
   return parts.join(" · ");
 }
 
@@ -83,8 +44,26 @@ function formatRetentionLabel(deletedAt, permanentDeleteAt) {
   if (!deadline || Number.isNaN(deadline.getTime())) return null;
   const remainingDays = Math.max(0, Math.ceil((deadline.getTime() - Date.now()) / 86400000));
   if (remainingDays === 0) return "Eligible for automatic deletion";
-  if (remainingDays === 1) return "Auto-deletes in 1 day";
-  return `Auto-deletes in ${remainingDays} days`;
+  return remainingDays === 1 ? "Auto-deletes in 1 day" : `Auto-deletes in ${remainingDays} days`;
+}
+
+function StatMini({ label, value, accent = "text-slate-900 dark:text-slate-100" }) {
+  return (
+    <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <p className="truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
+      <p className={`mt-1 text-xl font-black ${accent}`}>{value ?? 0}</p>
+    </div>
+  );
+}
+
+function DialogJobPreview({ job }) {
+  if (!job) return null;
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800/60">
+      <p className="font-bold text-slate-900 dark:text-slate-100">{job.title}</p>
+      <p className="text-xs text-slate-500 dark:text-slate-400">{job.company}</p>
+    </div>
+  );
 }
 
 function JobHistory() {
@@ -145,8 +124,17 @@ function JobHistory() {
   }, [searchInput]);
 
   useEffect(() => {
-    saveSessionExpanded({ years: expandedYears, months: expandedMonths });
+    try {
+      sessionStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify({ years: expandedYears, months: expandedMonths }));
+    } catch {
+      // ignore storage errors
+    }
   }, [expandedYears, expandedMonths]);
+
+  const applyFilter = (setter) => (e) => {
+    setter(e.target.value);
+    setPage(1);
+  };
 
   const buildQueryParams = useCallback(
     (overrides = {}) => {
@@ -158,10 +146,7 @@ function JobHistory() {
       const sVal = overrides.sourceType !== undefined ? overrides.sourceType : sourceFilter;
       const oVal = overrides.ownerId !== undefined ? overrides.ownerId : ownerFilter;
       const sortVal = overrides.sort !== undefined ? overrides.sort : sort;
-      const pVal = overrides.page !== undefined ? overrides.page : page;
-      const psVal = overrides.pageSize !== undefined ? overrides.pageSize : 25;
-      const onlyDel =
-        overrides.onlyDeleted !== undefined ? overrides.onlyDeleted : tab === "deleted";
+      const onlyDel = overrides.onlyDeleted !== undefined ? overrides.onlyDeleted : tab === "deleted";
 
       if (qVal) params.set("search", qVal);
       if (yVal) params.set("year", String(yVal));
@@ -171,8 +156,8 @@ function JobHistory() {
       if (isAdmin && oVal) params.set("ownerId", String(oVal));
       if (sortVal) params.set("sort", sortVal);
       if (onlyDel) params.set("onlyDeleted", "true");
-      params.set("page", String(pVal));
-      params.set("pageSize", String(psVal));
+      params.set("page", String(overrides.page !== undefined ? overrides.page : page));
+      params.set("pageSize", String(overrides.pageSize !== undefined ? overrides.pageSize : 25));
       return params;
     },
     [search, yearFilter, monthFilter, visibilityFilter, sourceFilter, ownerFilter, sort, page, tab, isAdmin],
@@ -183,8 +168,7 @@ function JobHistory() {
     setIsLoading(true);
     setError("");
     try {
-      const params = buildQueryParams();
-      const res = await api.get(`/jobs/history?${params.toString()}`);
+      const res = await api.get(`/jobs/history?${buildQueryParams().toString()}`);
       const payload = res.data || {};
       const nextJobs = payload.data || [];
       const nextFacets = payload.facets || { years: [], owners: [] };
@@ -200,18 +184,16 @@ function JobHistory() {
       if (nextFacets.years?.length > 0) {
         const firstYear = nextFacets.years[0];
         const firstMonth = firstYear.months?.[0];
-        setExpandedYears((prev) => {
-          const anyVisibleYearOpen = nextFacets.years.some((y) => prev[y.year]);
-          return anyVisibleYearOpen ? prev : { ...prev, [firstYear.year]: true };
-        });
+        setExpandedYears((prev) =>
+          nextFacets.years.some((y) => prev[y.year]) ? prev : { ...prev, [firstYear.year]: true },
+        );
         if (firstMonth) {
           const mk = `${firstYear.year}-${firstMonth.month}`;
-          setExpandedMonths((prev) => {
-            const anyVisibleMonthOpen = nextFacets.years.some((y) =>
-              (y.months || []).some((m) => prev[`${y.year}-${m.month}`]),
-            );
-            return anyVisibleMonthOpen ? prev : { ...prev, [mk]: true };
-          });
+          setExpandedMonths((prev) =>
+            nextFacets.years.some((y) => (y.months || []).some((m) => prev[`${y.year}-${m.month}`]))
+              ? prev
+              : { ...prev, [mk]: true },
+          );
         }
       }
     } catch (err) {
@@ -237,11 +219,8 @@ function JobHistory() {
   }, [isAdmin]);
 
   useEffect(() => {
-    if (tab === "audit") {
-      loadAuditLogs(1);
-    } else {
-      loadHistory();
-    }
+    if (tab === "audit") loadAuditLogs(1);
+    else loadHistory();
   }, [tab, loadHistory, loadAuditLogs]);
 
   // Map loaded page jobs into (year -> month -> jobs[])
@@ -259,8 +238,7 @@ function JobHistory() {
 
   // Year/Month hierarchy combining DB facet totals with loaded jobs & incremental month cache
   const yearGroups = useMemo(() => {
-    const years = facets.years || [];
-    return years
+    return (facets.years || [])
       .filter((y) => !yearFilter || Number(yearFilter) === y.year)
       .map((y) => ({
         ...y,
@@ -284,17 +262,11 @@ function JobHistory() {
     }
   };
 
-  const toggleYear = (y) => {
-    setExpandedYears((prev) => ({ ...prev, [y]: !prev[y] }));
-  };
-
   const toggleMonth = (y, m) => {
     const key = `${y}-${m}`;
     const willExpand = !expandedMonths[key];
     setExpandedMonths((prev) => ({ ...prev, [key]: willExpand }));
-    if (willExpand && !monthJobsCache[key] && !loadedByMonth.has(key)) {
-      fetchMonthJobs(y, m);
-    }
+    if (willExpand && !monthJobsCache[key] && !loadedByMonth.has(key)) fetchMonthJobs(y, m);
   };
 
   const resetFilters = () => {
@@ -311,9 +283,7 @@ function JobHistory() {
   };
 
   const toggleSelect = (jobId) => {
-    setSelectedIds((prev) =>
-      prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId],
-    );
+    setSelectedIds((prev) => (prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId]));
   };
 
   const deletableVisibleIds = useMemo(() => {
@@ -330,9 +300,7 @@ function JobHistory() {
     setJobs((prev) => prev.filter((j) => !removedSet.has(String(j.id))));
     setMonthJobsCache((prev) => {
       const next = {};
-      for (const [k, list] of Object.entries(prev)) {
-        next[k] = list.filter((j) => !removedSet.has(String(j.id)));
-      }
+      for (const [k, list] of Object.entries(prev)) next[k] = list.filter((j) => !removedSet.has(String(j.id)));
       return next;
     });
     setSelectedIds((prev) => prev.filter((id) => !removedSet.has(String(id))));
@@ -343,34 +311,29 @@ function JobHistory() {
     setDeleting(true);
     setDeleteError("");
     const reason = deleteReason.trim() || undefined;
-
     try {
       if (deleteDialog.mode === "single") {
         const target = deleteDialog.job;
-        await api.delete(`/jobs/history/${target.id}`, {
-          data: reason ? { reason } : undefined,
-        });
+        await api.delete(`/jobs/history/${target.id}`, { data: reason ? { reason } : undefined });
         removeDeletedFromState([target.id]);
         toast.success(`Deleted "${target.title}"`);
       } else {
-        const ids = deleteDialog.ids || [];
-        const res = await api.post("/jobs/history/bulk-delete", { ids, reason });
+        const res = await api.post("/jobs/history/bulk-delete", { ids: deleteDialog.ids || [], reason });
         const deletedList = (res.data?.deleted || []).map((d) => d.id);
         const failedList = res.data?.failed || [];
-        if (deletedList.length > 0) {
-          removeDeletedFromState(deletedList);
-        }
-        if (failedList.length > 0 && deletedList.length > 0) {
-          toast.success(`Deleted ${deletedList.length} job(s); ${failedList.length} could not be deleted`);
-        } else if (failedList.length > 0) {
+        if (deletedList.length > 0) removeDeletedFromState(deletedList);
+        if (failedList.length > 0 && deletedList.length === 0) {
           const msg = failedList[0]?.message || "Could not delete selected jobs";
           setDeleteError(msg);
           toast.error(msg);
           setDeleting(false);
           return;
-        } else {
-          toast.success(`Deleted ${deletedList.length} job(s)`);
         }
+        toast.success(
+          failedList.length > 0
+            ? `Deleted ${deletedList.length} job(s); ${failedList.length} could not be deleted`
+            : `Deleted ${deletedList.length} job(s)`,
+        );
       }
       setDeleteDialog(null);
       setDeleteReason("");
@@ -430,9 +393,7 @@ function JobHistory() {
     return chips;
   }, [facets.years]);
 
-  const hasActiveFilters = Boolean(
-    search || yearFilter || monthFilter || visibilityFilter || sourceFilter || ownerFilter || sort !== "newest",
-  );
+  const hasActiveFilters = Boolean(search || yearFilter || monthFilter || visibilityFilter || sourceFilter || ownerFilter || sort !== "newest");
 
   return (
     <AppShell>
@@ -559,7 +520,7 @@ function JobHistory() {
                         </p>
                       </div>
                       <span className="shrink-0 text-[11px] font-medium text-slate-400">
-                        {formatDateTime(log.deletedAt)}
+                        {formatDateTime(log.deletedAt, { includeYear: true, fallback: "—" })}
                       </span>
                     </div>
                   ))}
@@ -606,11 +567,8 @@ function JobHistory() {
                 <select
                   aria-label="Filter by year"
                   value={yearFilter}
-                  onChange={(e) => {
-                    setYearFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="min-h-10.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 md:col-span-2"
+                  onChange={applyFilter(setYearFilter)}
+                  className={`${FILTER_SELECT_CLS} min-h-10.5 md:col-span-2`}
                 >
                   <option value="">All years</option>
                   {(facets.years || []).map((y) => (
@@ -622,11 +580,8 @@ function JobHistory() {
                 <select
                   aria-label="Filter by month"
                   value={monthFilter}
-                  onChange={(e) => {
-                    setMonthFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="min-h-10.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 md:col-span-2"
+                  onChange={applyFilter(setMonthFilter)}
+                  className={`${FILTER_SELECT_CLS} min-h-10.5 md:col-span-2`}
                 >
                   <option value="">All months</option>
                   {MONTH_NAMES.map((name, idx) => (
@@ -638,11 +593,8 @@ function JobHistory() {
                 <select
                   aria-label="Sort job history"
                   value={sort}
-                  onChange={(e) => {
-                    setSort(e.target.value);
-                    setPage(1);
-                  }}
-                  className="min-h-10.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 md:col-span-3"
+                  onChange={applyFilter(setSort)}
+                  className={`${FILTER_SELECT_CLS} min-h-10.5 md:col-span-3`}
                 >
                   <option value="newest">Sort: Newest to Oldest</option>
                   <option value="oldest">Sort: Oldest to Newest</option>
@@ -653,25 +605,18 @@ function JobHistory() {
                 <select
                   aria-label="Filter by job visibility"
                   value={visibilityFilter}
-                  onChange={(e) => {
-                    setVisibilityFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="min-h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  onChange={applyFilter(setVisibilityFilter)}
+                  className={FILTER_SELECT_CLS}
                 >
                   <option value="">All scopes</option>
                   <option value="GLOBAL">{isAdmin ? "Global catalog" : "Global jobs"}</option>
                   <option value="PRIVATE">{isAdmin ? "User private jobs" : "My personal jobs"}</option>
                 </select>
-
                 <select
                   aria-label="Filter by job source"
                   value={sourceFilter}
-                  onChange={(e) => {
-                    setSourceFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="min-h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  onChange={applyFilter(setSourceFilter)}
+                  className={FILTER_SELECT_CLS}
                 >
                   <option value="">All sources</option>
                   <option value="MANUAL">Manual</option>
@@ -679,16 +624,12 @@ function JobHistory() {
                   <option value="BROWSER_EXTENSION">Browser Extension</option>
                   <option value="DISCOVERY">Discovery</option>
                 </select>
-
                 {isAdmin && (facets.owners || []).length > 0 && (
                   <select
                     aria-label="Filter by job owner"
                     value={ownerFilter}
-                    onChange={(e) => {
-                      setOwnerFilter(e.target.value);
-                      setPage(1);
-                    }}
-                    className="min-h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    onChange={applyFilter(setOwnerFilter)}
+                    className={FILTER_SELECT_CLS}
                   >
                     <option value="">All owners</option>
                     {facets.owners.map((o) => (
@@ -698,7 +639,6 @@ function JobHistory() {
                     ))}
                   </select>
                 )}
-
                 {hasActiveFilters && (
                   <button
                     type="button"
@@ -717,8 +657,7 @@ function JobHistory() {
                     Quick jump:
                   </span>
                   {recentMonths.map((chip) => {
-                    const active =
-                      Number(yearFilter) === chip.year && Number(monthFilter) === chip.month;
+                    const active = Number(yearFilter) === chip.year && Number(monthFilter) === chip.month;
                     return (
                       <button
                         key={`${chip.year}-${chip.month}`}
@@ -823,7 +762,7 @@ function JobHistory() {
                     >
                       <button
                         type="button"
-                        onClick={() => toggleYear(yGroup.year)}
+                        onClick={() => setExpandedYears((prev) => ({ ...prev, [yGroup.year]: !prev[yGroup.year] }))}
                         aria-expanded={yearOpen}
                         className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/50"
                       >
@@ -846,8 +785,6 @@ function JobHistory() {
                             const monthKey = `${yGroup.year}-${mGroup.month}`;
                             const monthOpen = Boolean(expandedMonths[monthKey]);
                             const monthJobs = monthJobsCache[monthKey] || loadedByMonth.get(monthKey) || [];
-                            const monthBusy = Boolean(loadingMonths[monthKey]);
-
                             return (
                               <div
                                 key={monthKey}
@@ -874,7 +811,7 @@ function JobHistory() {
 
                                 {monthOpen && (
                                   <div className="border-t border-slate-100 p-3 dark:border-slate-800 sm:p-4">
-                                    {monthBusy ? (
+                                    {loadingMonths[monthKey] ? (
                                       <LoadingSkeleton rows={2} />
                                     ) : monthJobs.length === 0 ? (
                                       <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-slate-500 dark:text-slate-400">
@@ -893,50 +830,45 @@ function JobHistory() {
                                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                                         {monthJobs.map((job) => {
                                           const url = safeWebUrl(job.sourceUrl || job.applyUrl);
-                                          const checked = selectedIds.includes(job.id);
-                                          const srcLabel = SOURCE_LABELS[job.sourceType] || job.sourceName || "Discovery";
                                           const subline = buildJobSubline(job);
                                           const compText = job.compensation || job.salaryText || null;
                                           const topSkills = Array.isArray(job.skills) ? job.skills.filter(Boolean).slice(0, 3) : [];
                                           const deadlineText = formatApplicationDeadline(
-                                            job.applicationDeadline ||
-                                              job.application_deadline ||
-                                              job.structuredDetails?.jobDetails?.applicationDeadline,
+                                            job.applicationDeadline || job.application_deadline || job.structuredDetails?.jobDetails?.applicationDeadline,
                                           );
+                                          const retentionLabel = tab === "deleted" && job.deletedAt ? formatRetentionLabel(job.deletedAt, job.permanentDeleteAt) : null;
                                           return (
                                             <article
                                               key={job.id}
                                               className="flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-800/30"
                                             >
                                               <div className="min-w-0 space-y-2">
-                                                <div className="flex items-start justify-between gap-2">
-                                                  <div className="flex min-w-0 items-start gap-2.5">
-                                                    {tab === "active" && job.canDelete && (
-                                                      <input
-                                                        type="checkbox"
-                                                        checked={checked}
-                                                        onChange={() => toggleSelect(job.id)}
-                                                        aria-label={`Select ${job.title} at ${job.company}`}
-                                                        className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-cyan-600"
-                                                      />
-                                                    )}
-                                                    <div className="min-w-0">
-                                                      <button
-                                                        type="button"
-                                                        onClick={() => setSelectedJobId(job.id)}
-                                                        className="wrap-break-word text-left text-sm font-bold text-slate-900 hover:text-cyan-700 dark:text-slate-100 dark:hover:text-cyan-300"
-                                                      >
-                                                        {job.title}
-                                                      </button>
-                                                      <p className="truncate text-xs font-semibold text-slate-600 dark:text-slate-300">
-                                                        {job.company}
+                                                <div className="flex min-w-0 items-start gap-2.5">
+                                                  {tab === "active" && job.canDelete && (
+                                                    <input
+                                                      type="checkbox"
+                                                      checked={selectedIds.includes(job.id)}
+                                                      onChange={() => toggleSelect(job.id)}
+                                                      aria-label={`Select ${job.title} at ${job.company}`}
+                                                      className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-cyan-600"
+                                                    />
+                                                  )}
+                                                  <div className="min-w-0">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setSelectedJobId(job.id)}
+                                                      className="wrap-break-word text-left text-sm font-bold text-slate-900 hover:text-cyan-700 dark:text-slate-100 dark:hover:text-cyan-300"
+                                                    >
+                                                      {job.title}
+                                                    </button>
+                                                    <p className="truncate text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                                      {job.company}
+                                                    </p>
+                                                    {subline && (
+                                                      <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                                                        {subline}
                                                       </p>
-                                                      {subline && (
-                                                        <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                                                          {subline}
-                                                        </p>
-                                                      )}
-                                                    </div>
+                                                    )}
                                                   </div>
                                                 </div>
 
@@ -954,7 +886,7 @@ function JobHistory() {
                                                     )}
                                                     {isAdmin && (
                                                       <span className="rounded-full bg-white px-2 py-0.5 font-semibold text-slate-700 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700">
-                                                        {srcLabel}
+                                                        {SOURCE_LABELS[job.sourceType] || job.sourceName || "Discovery"}
                                                       </span>
                                                     )}
                                                     {isAdmin && job.platform && (
@@ -980,17 +912,15 @@ function JobHistory() {
 
                                                 {isAdmin && (
                                                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                                                    <span>Created {formatCreationDate(job.createdAt)}</span>
+                                                    <span>Created {formatDate(job.createdAt, "—", true)}</span>
                                                     {job.ownerLabel && <span>Source/Owner: {job.ownerLabel}</span>}
                                                   </div>
                                                 )}
 
                                                 {tab === "deleted" && job.deletedAt && (
                                                   <p className="text-[11px] text-rose-600 dark:text-rose-400">
-                                                    Deleted {formatCreationDate(job.deletedAt)}
-                                                    {formatRetentionLabel(job.deletedAt, job.permanentDeleteAt)
-                                                      ? ` · ${formatRetentionLabel(job.deletedAt, job.permanentDeleteAt)}`
-                                                      : ""}
+                                                    Deleted {formatDate(job.deletedAt, "—", true)}
+                                                    {retentionLabel ? ` · ${retentionLabel}` : ""}
                                                     {job.deletionReason ? ` · ${job.deletionReason}` : ""}
                                                   </p>
                                                 )}
@@ -1019,7 +949,6 @@ function JobHistory() {
                                                     <span className="text-[11px] text-slate-400">Internal record</span>
                                                   )}
                                                 </div>
-
                                                 <div className="flex flex-wrap items-center gap-2">
                                                   {tab === "active" && job.canDelete && (
                                                     <button
@@ -1035,7 +964,6 @@ function JobHistory() {
                                                       Delete
                                                     </button>
                                                   )}
-
                                                   {tab === "deleted" && (job.canRestore || job.canPermanentDelete) && (
                                                     <>
                                                       {job.canRestore && (
@@ -1132,12 +1060,7 @@ function JobHistory() {
           }
         }}
       >
-        {deleteDialog?.mode === "single" && deleteDialog.job && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800/60">
-            <p className="font-bold text-slate-900 dark:text-slate-100">{deleteDialog.job.title}</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">{deleteDialog.job.company}</p>
-          </div>
-        )}
+        {deleteDialog?.mode === "single" && <DialogJobPreview job={deleteDialog.job} />}
         {deleteDialog?.mode === "bulk" && (
           <p className="font-semibold text-slate-800 dark:text-slate-100">
             You have selected {deleteDialog.ids?.length || 0} job(s) for removal.
@@ -1181,12 +1104,7 @@ function JobHistory() {
           }
         }}
       >
-        {permanentDeleteTarget && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800/60">
-            <p className="font-bold text-slate-900 dark:text-slate-100">{permanentDeleteTarget.title}</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">{permanentDeleteTarget.company}</p>
-          </div>
-        )}
+        <DialogJobPreview job={permanentDeleteTarget} />
         <p>
           Are you sure you want to permanently delete this job? This action cannot be undone.
         </p>
@@ -1198,15 +1116,6 @@ function JobHistory() {
         onUpdated={loadHistory}
       />
     </AppShell>
-  );
-}
-
-function StatMini({ label, value, accent = "text-slate-900 dark:text-slate-100" }) {
-  return (
-    <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <p className="truncate text-[11px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
-      <p className={`mt-1 text-xl font-black ${accent}`}>{value ?? 0}</p>
-    </div>
   );
 }
 

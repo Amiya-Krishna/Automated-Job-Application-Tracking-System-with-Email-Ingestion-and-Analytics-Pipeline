@@ -315,6 +315,27 @@ describe("Phase 3: Admin Job Cards omit Global/Private badge while User cards ke
     );
     expect(screen.getByText(/Personal/i)).toBeTruthy();
   });
+
+  it("displays Email label on JobCard when source platform is gmail", () => {
+    setRole("user");
+    renderWithProviders(
+      <JobCard
+        job={{
+          id: 78,
+          title: "Backend Intern",
+          company: "Linear",
+          location: "Remote",
+          visibility: "PRIVATE",
+          isOwner: true,
+          status: "new",
+          platform: "gmail",
+          matchScore: 80,
+        }}
+        onTrack={() => {}}
+      />,
+    );
+    expect(screen.getByText("Email")).toBeTruthy();
+  });
 });
 
 describe("Phases 4, 5, 6, 8 & 9: Job History Chronology, Filters, RBAC Delete & Recovery", () => {

@@ -6,6 +6,7 @@ const prisma = require("../lib/prisma");
 const { isExpoToken, sendToUser } = require("../services/pushService");
 const inbox = require("../services/notificationService");
 const { runReminders, validTimezone, DEFAULTS } = require("../services/reminderService");
+const { parsePositiveInt: parseNid } = require("../services/textUtils");
 
 const deviceLimiter = createRateLimiter({ name: "notif-device", windowMs: 15 * 60 * 1000, max: 60 });
 const testLimiter = createRateLimiter({ name: "notif-test", windowMs: 10 * 60 * 1000, max: 5 });
@@ -23,8 +24,6 @@ const toPrefs = (row) => ({
 // ---- In-app inbox (per user) --------------------------------------------------------------
 // Every handler passes req.user.id into the service, which puts it in the query. A foreign or
 // unknown id is a plain 404, so ids can't be probed.
-const parseNid = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
-
 router.get("/inbox", auth, async (req, res) => {
   try {
     res.json(await inbox.listForUser(req.user.id, { limit: req.query.limit, unreadOnly: req.query.unread === "true" }));

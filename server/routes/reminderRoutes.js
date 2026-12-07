@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const prisma = require("../lib/prisma");
 const { visibleJobsWhere } = require("../services/visibility");
+const { parsePositiveInt: parseId } = require("../services/textUtils");
 
 const REMINDER_TYPES = [
   "follow_up",
@@ -8,11 +9,6 @@ const REMINDER_TYPES = [
   "assessment_deadline",
   "application_deadline",
 ];
-
-const parseId = (v) => {
-  const n = Number(v);
-  return Number.isInteger(n) && n > 0 ? n : null;
-};
 
 // GET /api/reminders?filter=all|upcoming|overdue|completed&jobId=&trackedJobId=
 router.get("/", async (req, res) => {

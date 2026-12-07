@@ -1,6 +1,6 @@
 # 06 — Web Client (React) and Admin Console
 
-Stack: React 19, Vite 8, React Router 7, Tailwind 4, Recharts, Axios. 54 tests (Vitest + Testing Library), ESLint clean, production build verified.
+Stack: React 19, Vite 8, React Router 7, Tailwind 4, Recharts, Axios. 84 tests across 13 suites (Vitest + Testing Library), ESLint clean, production build verified.
 
 ## Session handling
 
@@ -15,8 +15,8 @@ Route-level code splitting (lazy routes), `ErrorBoundary` with optional sanitise
 
 | Area | Pages |
 |---|---|
-| Everyone | Dashboard, Applied Jobs, Matched Jobs, Companies, Sources, Analytics, Integrations (Gmail), Resume tailoring and versions, Profile (including **Danger zone: delete account**), Login / Register / Forgot / Reset password |
-| Admin only | Job Discovery, Admin console (overview, roles, **User management**), delete actions on Sources, Companies and Matched Jobs |
+| Everyone | Dashboard, Applied Jobs, Matched Jobs, Saved Jobs, Reminders, Job History (active timeline & 30-day Deleted Archive), Companies, Sources, Analytics, Integrations (Gmail sync & opportunities), Resume tailoring and versions, Profile (including **Danger zone: delete account**), Login / Register / Forgot / Reset password |
+| Admin only | Job Discovery, Admin console (overview, roles, **User management**, Job Deletion Audit Log), delete actions on Sources, Companies and Matched Jobs |
 
 User management (`components/UserManagement.jsx`): search, status and role filters, pagination, Active/Blocked badges, block / unblock / delete with confirmation dialogs; the signed-in admin and other admins are shown as protected (the API enforces this too). Account deletion requires typing `DELETE` and the password.
 

@@ -8,7 +8,7 @@ const {
   buildOpportunityFingerprint,
 } = require("./emailOpportunityExtractor");
 const { normalizeJobUrl } = require("./jobUrl");
-const { classifyJobInformation } = require("./jobClassifier");
+const { classifyJobRecord } = require("./jobClassifier");
 const { isAdminRole } = require("./visibility");
 const { parseSafeDate } = require("./textUtils");
 
@@ -17,6 +17,12 @@ const DEFAULT_MAX_MESSAGES = 250;
 const FETCH_BATCH_SIZE = 10;
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function recordGmailSyncState(userId, data) {
+  if (prisma.user && typeof prisma.user.update === "function") {
+    await prisma.user.update({ where: { id: Number(userId) }, data }).catch(() => {});
+  }
+}
 
 function isAuthError(err) {
   const status = err?.code || err?.status || err?.response?.status;
@@ -106,17 +112,7 @@ function mergeProvenance(existingProv, newProvEntries) {
 
 function serializeOpportunity(row) {
   if (!row) return null;
-  const classified = classifyJobInformation({
-    title: row.title,
-    company: row.company,
-    location: row.location,
-    remoteType: row.workArrangement,
-    salaryText: row.compensation,
-    jobType: row.employmentType,
-    skills: row.skills,
-    structuredDetails: row.structuredDetails,
-    applicationDeadline: row.applicationDeadline,
-  });
+  const classified = classifyJobRecord(row);
 
   return {
     id: row.id,
@@ -457,17 +453,7 @@ async function syncGmailForUser(userId, options = {}) {
     if (!authFail && !rateLimited) {
       console.error("[gmailSyncService] scan error:", err?.stack || err?.message || err);
     }
-    if (prisma.user && typeof prisma.user.update === "function") {
-      await prisma.user
-        .update({
-          where: { id: Number(userId) },
-          data: {
-            gmailLastSyncAt: new Date(),
-            gmailLastSyncStatus: syncStatus,
-          },
-        })
-        .catch(() => {});
-    }
+    await recordGmailSyncState(userId, { gmailLastSyncAt: new Date(), gmailLastSyncStatus: syncStatus });
     const wrapped = new Error(
       authFail
         ? "Gmail authorization expired or was revoked. Please reconnect your Gmail account."
@@ -633,18 +619,11 @@ async function syncGmailForUser(userId, options = {}) {
     finalMessage = `Synced ${finalStats.emailsScanned} emails: discovered ${newPersistedCount} new job opportunit${newPersistedCount === 1 ? "y" : "ies"} and ${scanResult.applicationUpdates.length} application status update(s).`;
   }
 
-  if (prisma.user && typeof prisma.user.update === "function") {
-    await prisma.user
-      .update({
-        where: { id: Number(userId) },
-        data: {
-          gmailLastSyncAt: new Date(),
-          gmailLastSyncStatus: finalStatus,
-          gmailLastSyncStats: finalStats,
-        },
-      })
-      .catch(() => {});
-  }
+  await recordGmailSyncState(userId, {
+    gmailLastSyncAt: new Date(),
+    gmailLastSyncStatus: finalStatus,
+    gmailLastSyncStats: finalStats,
+  });
 
   // Return active persisted opportunities (newest first, never including dismissed ones)
   let activeOpportunities = scanResult.opportunities;

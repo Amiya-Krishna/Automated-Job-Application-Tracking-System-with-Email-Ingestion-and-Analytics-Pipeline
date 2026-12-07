@@ -64,11 +64,8 @@ Set the same variables in your host's environment settings (hosts do not read yo
 
 - Scope requested: `gmail.readonly` — TrackTrail can never send, delete,
   or modify anything in the inbox.
-- Only message **subject, sender, date, and snippet** are read — never the
-  full email body.
-- Nothing from Gmail is stored in the database; only the refresh token
-  (used to re-authenticate future scans) is saved, and only for the
-  logged-in user who connected it. Blocked or deleted accounts cannot
+- Sync and scan (`POST /api/gmail/sync`, `GET /api/gmail/scan`) parse MIME payloads (`format: "full"` in `gmailSyncService.js`, extracted via `emailOpportunityExtractor.js`) to extract job opportunities, tracking-link destinations (with SSRF private-host filtering), and application status updates without persisting raw HTML email bodies.
+- Persisted structured opportunity summaries (`gmail_opportunities`), processed message deduplication keys (`gmail_processed_messages`), and the OAuth refresh token are saved only for the logged-in user who connected Gmail. Blocked or deleted accounts cannot
   complete the OAuth callback, and account deletion revokes the grant at Google (best effort).
 - Disconnecting (via the Integrations page) deletes that refresh token
   immediately.
@@ -187,9 +184,7 @@ and the mobile app (Profile → My Resumes) all read `GET /api/resume/resumes`; 
 - **Browser extension**: on **Tailor Resume** it lists the resumes; one resume is used automatically, several show
   *Select resume for this job → Continue to Analysis*, and the chosen `resumeId` is used for both the analysis and the tailoring.
   **View Full Analysis** opens `/tailor?analysis=…&resume=<id>` in the web app.
-- **Mobile**: lists resumes, switches the active one, shows versions and opens them, and starts tailoring from a job.
-  Uploading a file is a secure hand-off to the web app (native document picking would add a native module that could not be
-  verified here); uploads then appear in the app automatically.
+- **Mobile**: lists resumes, uploads PDF/DOCX (`≤ 2 MB`) natively via `expo-document-picker` to `POST /api/resume/upload`, previews parsed text, downloads original uploaded files, switches the active resume, shows tailored versions, and exports tailored or original resumes (`PDF`, `DOCX`, `TXT`, `MD`, `HTML`) via `expo-sharing`.
 - Deleting a resume also deletes its tailored versions (database `ON DELETE CASCADE`, verified on Postgres).
 
 ### Data model (migration `20260919000000_resume_tailoring`, purely additive)
@@ -334,5 +329,3 @@ cd ../mobile && npm install && npm run test:integration && npx tsc --noEmit
 - **Browser extension** supports LinkedIn, Indeed, Naukri, Internshala, Wellfound and Unstop job pages (see `browser-extension/README.md`); other career sites can use the web app's "paste job
   description". URL-based server-side JD import is intentionally not implemented
   (SSRF risk).
-- **Mobile** has no resume file upload (use the web app, or paste text in
-  Profile); export is "share as text" plus a link to the web app for PDF/Word.

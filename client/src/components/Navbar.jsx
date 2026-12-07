@@ -117,6 +117,26 @@ function NavList({ groups, isActive, onNavigate, isAdmin, ctaTo, ctaLabel }) {
   );
 }
 
+function BrandMark({ homePath, isAdmin, sizeClass = "text-base" }) {
+  return (
+    <>
+      <Link to={homePath} className="flex items-center gap-2.5">
+        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white dark:bg-cyan-600">
+          TT
+        </span>
+        <span className={`${sizeClass} font-bold tracking-tight text-slate-900 dark:text-slate-100`}>
+          TrackTrail
+        </span>
+      </Link>
+      {isAdmin && (
+        <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-800 dark:bg-rose-950 dark:text-rose-300">
+          Admin
+        </span>
+      )}
+    </>
+  );
+}
+
 function Navbar() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -152,19 +172,7 @@ function Navbar() {
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col lg:border-r lg:border-slate-200/80 lg:bg-white lg:dark:border-slate-800 lg:dark:bg-slate-900">
         <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4 dark:border-slate-800">
-          <Link to={homePath} className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white dark:bg-cyan-600">
-              TT
-            </span>
-            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              TrackTrail
-            </span>
-          </Link>
-          {isAdmin && (
-            <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-800 dark:bg-rose-950 dark:text-rose-300">
-              Admin
-            </span>
-          )}
+          <BrandMark homePath={homePath} isAdmin={isAdmin} />
         </div>
 
         <NavList
@@ -203,19 +211,7 @@ function Navbar() {
       <header className="sticky top-0 z-30 border-b border-slate-200/70 bg-white/85 backdrop-blur dark:border-slate-800 dark:bg-slate-900/85 lg:pl-64">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3 lg:hidden">
-            <Link to={homePath} className="flex items-center gap-2">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white dark:bg-cyan-600">
-                TT
-              </span>
-              <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                TrackTrail
-              </span>
-            </Link>
-            {isAdmin && (
-              <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-800 dark:bg-rose-950 dark:text-rose-300">
-                Admin
-              </span>
-            )}
+            <BrandMark homePath={homePath} isAdmin={isAdmin} sizeClass="text-lg" />
           </div>
 
           <div className="hidden items-center gap-2 lg:flex">

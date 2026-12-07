@@ -17,6 +17,11 @@ import {
 const FUNNEL_COLORS = ["#64748b", "#0891b2", "#3b82f6", "#10b981"];
 const OUTCOME_COLORS = ["#3b82f6", "#10b981", "#f43f5e"];
 
+const TOOLTIP_PROPS = {
+  wrapperStyle: { maxWidth: "calc(100vw - 40px)", zIndex: 20 },
+  contentStyle: { borderRadius: "12px", borderColor: "#cbd5e1", fontSize: "12px" },
+};
+
 function Analytics() {
   const [range, setRange] = useState(30);
   const [summary, setSummary] = useState(null);
@@ -206,14 +211,7 @@ function Analytics() {
                           <Cell key={entry.name} fill={entry.color} />
                         ))}
                       </Pie>
-                      <Tooltip
-                        wrapperStyle={{ maxWidth: "calc(100vw - 40px)", zIndex: 20 }}
-                        contentStyle={{
-                          borderRadius: "12px",
-                          borderColor: "#cbd5e1",
-                          fontSize: "12px",
-                        }}
-                      />
+                      <Tooltip {...TOOLTIP_PROPS} />
                     </PieChart>
                   </ResponsiveContainer>
                 </div>
@@ -274,15 +272,7 @@ function Analytics() {
                       // text picks up Tailwind's dark: variant.
                       tick={{ fontSize: isNarrow ? 11 : 12, fill: "currentColor" }}
                     />
-                    <Tooltip
-                      cursor={{ fill: "rgba(148,163,184,0.1)" }}
-                      wrapperStyle={{ maxWidth: "calc(100vw - 40px)", zIndex: 20 }}
-                      contentStyle={{
-                        borderRadius: "12px",
-                        borderColor: "#cbd5e1",
-                        fontSize: "12px",
-                      }}
-                    />
+                    <Tooltip cursor={{ fill: "rgba(148,163,184,0.1)" }} {...TOOLTIP_PROPS} />
                     <Bar dataKey="value" radius={[0, 8, 8, 0]} barSize={isNarrow ? 18 : 22}>
                       {funnelData.map((entry, i) => (
                         <Cell key={entry.name} fill={FUNNEL_COLORS[i % FUNNEL_COLORS.length]} />

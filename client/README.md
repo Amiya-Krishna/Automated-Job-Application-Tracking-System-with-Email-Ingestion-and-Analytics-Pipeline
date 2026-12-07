@@ -22,7 +22,7 @@ The web app is a client of the REST API in `../server`; it does not contain the 
 ```bash
 npm ci
 npm run dev        # http://localhost:5173
-npm test           # 54 tests
+npm test           # 84 tests (13 suites)
 npm run lint
 npm run build
 ```

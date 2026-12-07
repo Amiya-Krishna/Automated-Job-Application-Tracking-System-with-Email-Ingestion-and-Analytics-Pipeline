@@ -9,10 +9,9 @@ const { deleteUserAccount, LastAdminError } = require("../services/accountDeleti
 const { logSystemActivity } = require("../services/systemActivityService");
 const { resolveJobOwnership } = require("../services/visibility");
 const { getDeletionAuditLogs } = require("../services/jobHistoryService");
-const { parseSafeDate } = require("../services/textUtils");
+const { parseSafeDate, parsePositiveInt: parseId } = require("../services/textUtils");
 
 const USER_ROLE = "user";
-const parseId = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
 const safeCall = async (fn, fallback) => {
   try { return await fn(); } catch { return fallback; }
 };
@@ -58,6 +57,9 @@ router.get("/overview", async (req, res) => {
           return { ok: true, latencyMs: Date.now() - dbStart };
         }, { ok: false, latencyMs: null });
 
+    const activeWhere = { status: { not: "duplicate" }, deleted_at: null };
+    const countJobs = (extra = {}) => safeCall(() => prisma.jobs.count({ where: { ...activeWhere, ...extra } }), 0);
+
     const [
       users,
       admins,
@@ -88,16 +90,16 @@ router.get("/overview", async (req, res) => {
       () => prisma.user.count({ where: { role: ADMIN_ROLE } }),
       () => safeCall(() => prisma.user.count({ where: { role: USER_ROLE, status: STATUS.ACTIVE } }), 0),
       () => prisma.user.count({ where: { role: USER_ROLE, status: STATUS.BLOCKED } }),
-      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null } }), 0),
-      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, created_by_role: "ADMIN" } }), 0),
-      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, created_by_role: "USER" } }), 0),
+      () => countJobs(),
+      () => countJobs({ created_by_role: "ADMIN" }),
+      () => countJobs({ created_by_role: "USER" }),
       () => prisma.companies.count(),
       () => prisma.job_sources.count({ where: { scope: "global" } }),
       () => prisma.scrapeRun.count(),
-      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "EMAIL" } }), 0),
-      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "BROWSER_EXTENSION" } }), 0),
-      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "MANUAL" } }), 0),
-      () => safeCall(() => prisma.jobs.count({ where: { status: { not: "duplicate" }, deleted_at: null, source_type: "DISCOVERY" } }), 0),
+      () => countJobs({ source_type: "EMAIL" }),
+      () => countJobs({ source_type: "BROWSER_EXTENSION" }),
+      () => countJobs({ source_type: "MANUAL" }),
+      () => countJobs({ source_type: "DISCOVERY" }),
       () => safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, sourceName: "gmail" } }), 0),
       () => safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, sourceName: "extension" } }), 0),
       () => safeCall(() => prisma.trackedJob.count({ where: { engineJobId: null, deletedAt: null, OR: [{ sourceName: "manual" }, { sourceName: null }] } }), 0),

@@ -839,7 +839,11 @@ test("5. Admin and User can view scoped Deleted Jobs, restore authorized deleted
   });
   assert.equal(delBobByAdmin.status, 200);
 
-  // Alice CANNOT restore or permanently delete Admin's global job or Bob's private job
+  // Alice CANNOT soft-delete, restore, or permanently delete Admin's global job or Bob's private job;
+  // soft-deleting an already soft-deleted record still returns 404 (already_deleted) before 403.
+  const delAlreadyDeletedByNonOwner = await apiCall("DELETE", `/api/jobs/history/${jobBobPrivate2026Dec.id}`, { token: aliceTok });
+  assert.equal(delAlreadyDeletedByNonOwner.status, 404);
+  assert.equal(delAlreadyDeletedByNonOwner.body.code, "already_deleted");
   assert.equal((await apiCall("POST", `/api/jobs/history/${jobAdminGlobal2025Mar.id}/restore`, { token: aliceTok })).status, 403);
   assert.equal((await apiCall("POST", `/api/jobs/history/${jobBobPrivate2026Dec.id}/restore`, { token: aliceTok })).status, 403);
   assert.equal((await apiCall("DELETE", `/api/jobs/history/${jobAdminGlobal2025Mar.id}/permanent`, { token: aliceTok })).status, 403);

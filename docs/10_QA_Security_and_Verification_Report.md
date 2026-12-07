@@ -6,12 +6,12 @@ Final production-readiness pass over the account-management release. Everything 
 
 | Package | Command | Result |
 |---|---|---|
-| Server | `npm test` with a real PostgreSQL 16 (`TEST_DATABASE_URL`) | **311 / 311 pass**, 0 skipped |
-| Server | `npm test` without a database | 304 pass, 7 skipped (the real-PostgreSQL tests), 0 fail |
-| Web | `npm test` · `npm run lint` · `npm run build` | **54 / 54 pass** · lint clean · build succeeds |
-| Extension | `npm test` | **92 / 92 pass** |
-| Mobile | `npm test` · `npm run typecheck` · `npm run lint` | **75 / 75 pass** · `tsc --noEmit` clean · `expo lint` clean |
-| Total | | **532 automated tests, 0 failures** |
+| Server | `npm test` with a real PostgreSQL (`TEST_DATABASE_URL`) and Chromium | **381 / 381** checks defined across `server/tests/` (CI runs against PostgreSQL 19) |
+| Server | `npm test` offline (no DB, no Chromium) | **353 pass**, 28 skipped (`8` real-PostgreSQL tests, `20` Playwright Chromium E2E discovery tests), `0` fail |
+| Web | `npm test` · `npm run lint` · `npm run build` | **84 / 84 pass** (13 Vitest suites) · lint clean · Vite build succeeds |
+| Extension | `npm test` | **99 / 99 pass** (`jsdom`) |
+| Mobile | `npm test` · `npm run typecheck` · `npm run lint` · `npm run verify:bundle` | **84 / 84 pass** · `tsc --noEmit` clean · `expo lint` clean · Android/iOS Metro bundles built (note: running `npx eslint .` directly surfaces 3 pre-existing React/namespace rules in `NotificationContext.tsx` and `services/push.ts`) |
+| Total | | **648 automated tests** (620 passing offline + 28 DB/Chromium environment-gated) |
 
 CI (`.github/workflows/ci.yml`) runs the same commands on every change; the server job uses a PostgreSQL service so the database tests are not skipped.
 
@@ -19,7 +19,7 @@ CI (`.github/workflows/ci.yml`) runs the same commands on every change; the serv
 
 | Check | Result |
 |---|---|
-| Whole migration chain applied to an **empty** PostgreSQL 16 database (9 migrations) | Succeeds |
+| Whole migration chain applied to an **empty** PostgreSQL database (13 migrations) | Succeeds |
 | Chain applied a second time (idempotency) | Succeeds, no errors |
 | Result compared with `schema.prisma`: every table, column, type, nullability, and every named index/constraint | Match (permanent test: `tests/accounts/migrationChain.test.js`) |
 | Delete rules | Every user-owned foreign key (including `jobs.owner_user_id` and `match_scores.profile_id`) is `ON DELETE CASCADE`; shared-catalog keys (`jobs.company_id`, `source_id`, `canonical_job_id`) are `NO ACTION` |

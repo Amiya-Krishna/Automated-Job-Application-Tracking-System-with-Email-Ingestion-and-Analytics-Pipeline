@@ -4,11 +4,11 @@
 
 | Tool | Version | Needed for |
 |---|---|---|
-| Node.js | 22 (CI uses 22) | everything |
-| PostgreSQL | 14+ (verified on 16) | API, tests marked "real PostgreSQL" |
+| Node.js | 24+ (CI and `.nvmrc` use 26) | everything |
+| PostgreSQL | 14+ (CI uses PostgreSQL 19) | API, tests marked "real PostgreSQL" |
 | Redis | 6+ | the worker process (discovery, matching, apply, analytics) |
 | Playwright Chromium | `npx playwright install chromium` | discovery and the apply engine (worker host only) |
-| Expo tooling / Expo Go or a dev build | SDK 57 | mobile app |
+| Expo tooling / Expo Go or a dev build | SDK 58 | mobile app |
 | Chrome 102+ | | browser extension |
 
 ## 2. Server
@@ -24,7 +24,6 @@ npm run worker                  # separate terminal: BullMQ workers (needs REDIS
 ```
 
 - Use `npx prisma migrate deploy` for every environment, including local. `prisma migrate dev` is for authoring new migrations only and is refused in production by `scripts/refuseInProduction.js`.
-- `npm run db:migrate` (`migrate.js`) is a legacy script from before Prisma and does not work; ignore it.
 - First administrator: register the account in the app, then `npm run make-admin -- you@example.com` (add `--revoke` to demote). `ADMIN_EMAILS` also works at boot, but see the caveat in [docs/11](11_Roles_Permissions_Platforms_and_Release_Notes.md).
 
 ## 3. Clients
@@ -71,10 +70,10 @@ Never commit `.env`; `server/.env.example` documents every key. Secrets (JWT, Go
 
 | Package | Command | Notes |
 |---|---|---|
-| Server | `cd server && npm test` | 311 tests. Add `TEST_DATABASE_URL=postgres://user:pass@host:5432/postgres` to run the 7 real-PostgreSQL tests (migration chain, account migration/cascade, ownership trigger and scoped ingest); the tests create and drop their own scratch databases. Without it they are skipped, not failed. If `prisma generate` has not been run, a stand-in client is used so the data-layer-stubbed tests still run. |
-| Web | `cd client && npm test && npm run lint && npm run build` | 54 tests (Vitest, jsdom) |
-| Mobile | `cd mobile && npm run typecheck && npm run lint && npm test` | 75 tests |
-| Extension | `cd browser-extension && npm test` | 92 tests |
+| Server | `cd server && npm test` | 381 tests. Add `TEST_DATABASE_URL=postgres://user:pass@host:5432/postgres` to run the 8 real-PostgreSQL tests (migration chain, account migration/cascade, ownership trigger, cleanup and scoped ingest), plus Playwright Chromium for the 20 discovery E2E tests. Without them those suites are skipped, not failed. If `prisma generate` has not been run, a stand-in client is used so the data-layer-stubbed tests still run. |
+| Web | `cd client && npm test && npm run lint && npm run build` | 84 tests across 13 Vitest suites (`jsdom`) |
+| Mobile | `cd mobile && npm run typecheck && npm run lint && npm test` | 84 tests (+ `npm run verify:bundle` for Android/iOS Metro build check) |
+| Extension | `cd browser-extension && npm test` | 99 tests (`jsdom`) |
 
 The web, mobile and extension suites import some server modules; run `npm ci` in `server/` first.
 

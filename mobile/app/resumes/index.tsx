@@ -17,13 +17,13 @@ import { useActivateResume, useDeleteResume, useDownloadOriginalResume, useDownl
 import { useTheme } from '@/hooks/use-theme';
 import { ApiError } from '@/types/api';
 import type { ResumeListItem, VersionSummary } from '@/types/resume';
+import { formatDate as fmt } from '@/utils/format';
 
 // 2 MB, matching the backend's hard limit (server/services/resumeTailoring/constants.js).
 // Checked here purely for fast, friendly feedback — the backend re-validates regardless.
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 const ALLOWED_MIME = new Set(['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
 const TYPE_LABEL: Record<string, string> = { pdf: 'PDF', docx: 'DOCX', text: 'Profile text' };
-const fmt = (d: string) => new Date(d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 const provenance = (v: VersionSummary) => (v.aiUsed ? `AI-assisted · ${v.aiProvider ?? 'provider'}` : 'Reorder-only');
 const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : 'Please try again.');
 

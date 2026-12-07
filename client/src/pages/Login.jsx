@@ -5,6 +5,16 @@ import AuthShell from "../components/AuthShell";
 import { useAuth } from "../context/AuthContext";
 import toast from "react-hot-toast";
 
+const LOGIN_PANEL = {
+  panelTitle: "A cleaner workflow for your job search.",
+  panelText: "Keep your pipeline visible, update statuses fast, and avoid losing opportunities in scattered notes and tabs.",
+  stats: [
+    { label: "Status Views", value: "4" },
+    { label: "Job Pipeline", value: "24/7" },
+    { label: "Quick Updates", value: "1 Tap" },
+  ],
+};
+
 function LoginForm({ role }) {
   const isAdminLogin = role === "admin";
 
@@ -111,13 +121,7 @@ function LoginForm({ role }) {
       subtitle={isAdminLogin
         ? "Manage accounts, roles, job sources and discovery. Only accounts with the administrator role can sign in here."
         : "Sign in to manage interviews, offers, and follow-ups from one focused dashboard."}
-      panelTitle="A cleaner workflow for your job search."
-      panelText="Keep your pipeline visible, update statuses fast, and avoid losing opportunities in scattered notes and tabs."
-      stats={[
-        { label: "Status Views", value: "4" },
-        { label: "Job Pipeline", value: "24/7" },
-        { label: "Quick Updates", value: "1 Tap" },
-      ]}
+      {...LOGIN_PANEL}
       highlights={[
         "Filter jobs by stage and search company names instantly.",
         "Update interview progress without leaving the dashboard.",
@@ -268,13 +272,7 @@ function RoleChooser() {
       badge="Sign in"
       title="Who is signing in?"
       subtitle="Choose how you want to sign in. Your account's real role is always verified by the server."
-      panelTitle="A cleaner workflow for your job search."
-      panelText="Keep your pipeline visible, update statuses fast, and avoid losing opportunities in scattered notes and tabs."
-      stats={[
-        { label: "Status Views", value: "4" },
-        { label: "Job Pipeline", value: "24/7" },
-        { label: "Quick Updates", value: "1 Tap" },
-      ]}
+      {...LOGIN_PANEL}
       highlights={[
         "Users get their own tracker, resumes and analytics.",
         "Admins also manage the shared job catalog and discovery.",

@@ -34,17 +34,7 @@ function formatAnalyticsResponse(data, rangeDays) {
 // GET /api/analytics -> one-shot summary computed directly from Postgres,
 // scoped to the authenticated user (see analyticsService.js's header
 // comment for the full multi-user-scoping root-cause explanation).
-router.get("/", async (req, res) => {
-  try {
-    const rangeDays = parseInt(req.query.range, 10) || 30;
-    const data = await getAnalyticsSummary(req.user.id, rangeDays);
-    res.json(formatAnalyticsResponse(data, data.rangeDays));
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-router.get("/metrics", async (req, res) => {
+router.get(["/", "/metrics"], async (req, res) => {
   try {
     const rangeDays = parseInt(req.query.range, 10) || 30;
     const data = await getAnalyticsSummary(req.user.id, rangeDays);

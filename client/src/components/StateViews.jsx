@@ -11,16 +11,28 @@ export function LoadingSkeleton({ rows = 4 }) {
   );
 }
 
-export function EmptyState({ title, description, action }) {
+export function EmptyState({ title, description, hint, action, actionLabel, onAction }) {
+  const body = description ?? hint;
+  const cta =
+    action ??
+    (actionLabel && typeof onAction === "function" ? (
+      <button
+        type="button"
+        onClick={onAction}
+        className="rounded-2xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:border-cyan-400 hover:text-cyan-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+      >
+        {actionLabel}
+      </button>
+    ) : null);
   return (
     <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
       <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">{title}</p>
-      {description && (
+      {body && (
         <p className="mt-1 max-w-sm text-sm text-slate-500 dark:text-slate-400">
-          {description}
+          {body}
         </p>
       )}
-      {action && <div className="mt-4">{action}</div>}
+      {cta && <div className="mt-4">{cta}</div>}
     </div>
   );
 }

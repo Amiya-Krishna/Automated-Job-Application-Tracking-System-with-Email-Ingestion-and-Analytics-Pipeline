@@ -50,20 +50,20 @@ TrackTrail solves the entire end-to-end job search workflow inside **one unified
 2. **Surface relevant roles early:** Scrape global job boards on background BullMQ queues, deduplicate listings with SHA-256 content fingerprints, and score every role with hybrid TF-IDF + outcome-weighted skill matching.
 3. **Tailor resumes truthfully (Zero Fabrication):** Parse uploaded PDF/DOCX resumes into atomic `ResumeFact` records, match against structured JD requirements using a curated ~200-skill taxonomy, allow an LLM (`Gemini`, `Anthropic`, or `OpenAI` with automatic failover) **only** to `reorder` or `rewrite` existing experience, and run a deterministic `evidenceValidator` that blocks hallucinated claims before the user reviews every line-by-line diff.
 4. **Automate repetitive form filling safely:** Provide a Playwright-based auto-apply queue (`applyWorker`) with rate limiting and mandatory **human-in-the-loop pause states** (`pending_review`, `needs_captcha`) so applications are never blindly submitted without consent.
-5. **Deliver multi-device continuity & insights:** Keep Web (React 19), Mobile (Expo React Native), and Chrome Extension synchronized against one 22-table PostgreSQL database, backed by live analytics funnels and deadline reminders.
+5. **Deliver multi-device continuity & insights:** Keep Web (React 19), Mobile (Expo 58 / React Native 0.88), and Chrome Extension synchronized against one 31-model PostgreSQL database, backed by live analytics funnels, 30-day job history/recovery, Gmail opportunity sync, and deadline reminders.
 
 ### 1.3 Verified Codebase Scale (Local Source of Truth)
-A direct recursive line-of-code and package audit of the local workspace confirms:
+A direct recursive line-of-code and package audit of the live repository confirms:
 
 | Workspace Component | Primary Runtime | Code Files | Lines of Code | Direct Dependencies | Direct DevDeps | Top-Level Transitive Packages |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`server/`** | Node.js + Express 5 | 155 | 19,835 | 19 | 2 | 311 |
-| **`client/`** | React 19 + Vite 8 Web SPA | 55 | 8,343 | 8 | 15 | 302 |
-| **`mobile/`** | Expo SDK 57 + React Native | 159 | 17,191 | 41 | 5 | 780 |
-| **`browser-extension/`** | Chrome Manifest V3 | 26 | 9,730 | 0 | 1 | 35 |
-| **Total Monorepo** | **4 Client/Server Surfaces** | **395** | **55,099** | **68** | **23** | **—** |
+| **`server/`** | Node.js 26 + Express 5 + Prisma 7 | 170 | 35,006 | 21 | 2 | 384 |
+| **`client/`** | React 19 + Vite 8 Web SPA | 71 | 15,277 | 8 | 14 | 275 |
+| **`mobile/`** | Expo SDK 58 + React Native 0.88 | 195 | 22,901 | 41 | 5 | 764 |
+| **`browser-extension/`** | Chrome Manifest V3 | 22 | 7,263 | 0 | 1 | 28 |
+| **Total Monorepo** | **4 Client/Server Surfaces** | **458** | **80,447** | **70** | **22** | **—** |
 
-> **Interview Honesty Check (Local vs Docs):** Do not blindly repeat stale numbers from READMEs. For example, documentation references `532 / 532` tests passing, whereas running the local test suites right now yields: `server` (`309` tests executed: `281` pass, `27` skipped for PostgreSQL/Playwright Chromium, `1` file crash in `platformExtractors.sync.test.js` due to missing `jsdom` in `server/node_modules`), `client` (`54 / 54` pass when run serially), `mobile` (`75 / 75` pass), and `browser-extension` (`92 / 92` pass). Similarly, mobile docs mention handing resume uploads off to the web client, whereas `mobile/app/resumes/index.tsx` actually implements direct PDF/DOCX uploads via `expo-document-picker`. Explaining these verified details proves you genuinely know the live codebase.
+> **Interview Honesty Check (Local vs CI):** Always distinguish what runs in a full CI container versus offline local testing: the current automated test suites total **648 checks** (`server`: **381** tests — `353` pass offline, `28` skip because `TEST_DATABASE_URL` or Playwright Chromium are not provisioned locally; `client`: **84 / 84** across 13 Vitest suites; `mobile`: **84 / 84**; `browser-extension`: **99 / 99**). Explaining exact offline pass vs DB/browser-gated skip numbers—and noting that mobile implements direct PDF/DOCX uploads via `expo-document-picker`—proves deep ownership of the live codebase.
 
 ### 1.4 Target Users & Role Isolation
 1. **Standard Job Seeker (`role = 'user'`, `status = 'ACTIVE'`):** Tracks personal applications, imports Gmail metadata, uploads and tailors resumes, discovers global + private jobs, schedules reminders, and runs Playwright auto-apply on eligible roles. Cannot see another user's private jobs, resumes, analytics, or sessions.
@@ -75,7 +75,7 @@ A direct recursive line-of-code and package audit of the local workspace confirm
 - **Non-Functional Requirements:**
   - **Multi-tenant security:** PostgreSQL trigger `trg_jobs_enforce_scope` (`SQLSTATE 23514`) + application-level `visibleJobWhere(userId)` prevent cross-user data leakage even if a developer writes a buggy query.
   - **Session security:** 15-minute access JWT + opaque 256-bit SHA-256-hashed rotating refresh tokens with a 10-second `REUSE_GRACE_MS` concurrency buffer and automatic family revocation on token theft.
-  - **Privacy minimization:** Gmail scanning uses `format: "metadata"` (`SCAN_HEADERS` + `snippet`) rather than downloading/storing full HTML email bodies; Sentry scrubs PII/headers; mobile offline cache enforces an explicit allow-list (never caching resumes, profiles, Gmail, or tailoring results locally).
+  - **Privacy minimization:** Gmail scanning/syncing (`format: "full"` in `gmailSyncService.js`) parses MIME emails only in memory inside `emailOpportunityExtractor.js` to extract structured opportunities and dedup keys (`gmail_opportunities`, `gmail_processed_messages`) without persisting raw email HTML bodies; Sentry scrubs PII/headers; mobile offline cache enforces an explicit allow-list (never caching resumes, profiles, Gmail, or tailoring results locally).
   - **Zero AI hallucination guarantee:** Deterministic server-side `evidenceValidator` rejects fabricated numbers, skills, or action verbs regardless of which LLM responded.
   - **Production resilience:** Global 5xx error message masking in `server.js`, graceful fallback across Gemini -> Anthropic -> OpenAI -> deterministic template engine (`FallbackProvider`), and BullMQ background retries.
 
@@ -137,25 +137,25 @@ Use this structured flow when the interviewer asks, *"Walk me through the archit
 | :--- | :--- | :--- | :--- |
 | **Languages** | JavaScript (ES Modules & CommonJS) | Server (`CJS`), Client (`ESM`), Extension (`ESM`/`IIFE`) | Implemented |
 | | TypeScript (`~6.0.3`), SQL (PostgreSQL PL/pgSQL), JSX/TSX, HTML/CSS | Mobile (`TS`), DB triggers & migrations (`SQL`), UI markup | Implemented |
-| **Frontend (Web)** | React `19.2.6`, React DOM `19.2.6`, React Router DOM `7.15.1` | SPA routing, dashboards, analytics, admin, tailoring workspace | Implemented |
-| | Tailwind CSS `4.3.0` (`@tailwindcss/vite`), Recharts `3.8.1`, `react-hot-toast` | Styling & dark mode, analytics funnel/timeline charts, toast alerts | Implemented |
-| **Mobile** | React Native `0.86.3`, Expo SDK `~57`, Expo Router (`~55.0.21`), `@expo/ui` | Cross-platform iOS/Android app + file-based navigation | Implemented |
-| | React Hook Form `7.87.0`, `@hookform/resolvers`, Inter Font, `react-native-svg` | Validated forms, typography, accessible mobile charts & animations | Implemented |
+| **Frontend (Web)** | React `19.3.1`, React DOM `19.3.1`, React Router DOM `7.18.7` | SPA routing, dashboards, analytics, admin, tailoring workspace | Implemented |
+| | Tailwind CSS `4.3.5` (`@tailwindcss/vite`), Recharts `3.11.3`, `react-hot-toast` | Styling & dark mode, analytics funnel/timeline charts, toast alerts | Implemented |
+| **Mobile** | React Native `0.88.1`, Expo SDK `~58.1`, Expo Router (`~58.0`), `@expo/ui` | Cross-platform iOS/Android app + file-based navigation | Implemented |
+| | React Hook Form `7.93.0`, `@hookform/resolvers`, Inter Font, `react-native-svg` | Validated forms, typography, accessible mobile charts & animations | Implemented |
 | **Browser Extension** | Chrome Extension Manifest V3 APIs (`tabs`, `scripting`, `storage`, `activeTab`) | Job DOM extraction, auto-capture, floating tailoring drawer | Implemented |
-| **Backend** | Node.js (v24 local / v20 CI), Express `5.2.1` | REST API server across 15 route modules & custom middleware | Implemented |
-| **Databases & ORM** | PostgreSQL (Neon cloud / PG 16 CI), Prisma ORM `5.22.0`, `pg` `8.22.0` (`pg-pool`) | 22 relational models, 9 SQL migrations, parameterized raw SQL CTEs & triggers | Implemented |
+| **Backend** | Node.js (v24 local / v26 CI), Express `5.3.0` | REST API server across 21 route modules & custom middleware | Implemented |
+| **Databases & ORM** | PostgreSQL (Neon cloud / PG 19 CI), Prisma ORM `7.10.1` (`@prisma/adapter-pg`), `pg` `8.23.1` | 31 relational models, 13 SQL migrations, parameterized raw SQL CTEs & triggers | Implemented |
 | | `pgvector` | Planned semantic embedding vector similarity (`scoreEmbedding` hook) | Planned |
-| **Caching & Queues** | Redis, `ioredis` `5.11.1`, BullMQ `5.80.9` | 5 active job queues + 1 declared unused `dedup` queue + rate limiting | Implemented |
+| **Caching & Queues** | Redis, `ioredis` `6.1.1`, BullMQ `6.7.13` | 5 active job queues + 1 declared unused `dedup` queue + rate limiting | Implemented |
 | **Auth & Security** | `jsonwebtoken` `9.0.3`, `bcryptjs` `3.0.3`, Node `crypto`, `cors` `2.8.6` | Access JWTs, bcrypt hashing, SHA-256 tokens, HMAC OAuth state, CORS | Implemented |
-| **Email Ingestion** | `googleapis` `173.0.0`, Google OAuth 2.0 (`gmail.readonly`), Custom Regex Parser | Gmail header fetch, relevance scoring, thread dedup, manual email paste | Implemented |
-| **NLP & Tailoring** | `natural` `8.1.1` (TF-IDF + PorterStemmer), Gemini / Anthropic / OpenAI `fetch` APIs | Hybrid job matching, JD/resume analysis, LLM failover, evidence guardrails | Implemented |
-| **Document Parsing & Export** | `pdf-parse` `2.4.5`, `mammoth` `1.12.3`, `pdfkit` `0.20.2`, `docx` `9.7.1`, `multer` `2.4.0` | Parse uploaded PDF/DOCX resumes & stream tailored PDF/DOCX/MD/TXT exports | Implemented |
-| **Browser Automation** | Playwright `1.49.1` (`playwright-core`) | Auto-apply Chromium worker (`applyWorker`) + discovery E2E suite | Implemented |
-| **State Management** | React Context API (`AuthContext`, `NotificationContext`), TanStack React Query `5.102.8` | Web global auth/alerts state; Mobile server cache & allow-listed persistence | Implemented |
-| **Validation** | `zod` `4.6.5` (server) & `4.6.1` (mobile), custom field validators | Request/LLM JSON validation (resume routes + tailoring; gaps in older routes) | Implemented (Partial) |
-| **Push & Telemetry** | `expo-notifications`, Expo Push HTTP API, `@sentry/react-native` `~7.11.0` | Scheduled reminders & alerts; scrubbed mobile error tracking | Implemented |
-| **Testing & Quality** | `node --test`, Vitest `5.0.1`, React Testing Library, `jsdom` `30.1.0`, ESLint `10.3.0` | Unit, integration, contract, and migration verification | Implemented |
-| **Build, CI/CD & Hosting** | Vite `8.0.12`, Metro, Hermes, GitHub Actions, EAS Build/Updates, Vercel, Render | Multi-platform bundling, CI matrix, cron reminders, cloud deployment | Implemented |
+| **Email Ingestion** | `googleapis` `191.0.0`, Google OAuth 2.0 (`gmail.readonly`), Custom Regex Parser | Gmail MIME extraction (`format: "full"`), relevance scoring, thread dedup, manual email paste | Implemented |
+| **NLP & Tailoring** | `natural` `8.2.6` (TF-IDF + PorterStemmer), Gemini / Anthropic / OpenAI `fetch` APIs | Hybrid job matching, JD/resume analysis, LLM failover, evidence guardrails | Implemented |
+| **Document Parsing & Export** | `pdf-parse` `2.4.5`, `mammoth` `1.13.1`, `pdfkit` `0.21.0`, `docx` `9.16.2`, `multer` `2.5.0` | Parse uploaded PDF/DOCX resumes & stream tailored PDF/DOCX/MD/TXT exports | Implemented |
+| **Browser Automation** | Playwright `1.65.2` | Auto-apply Chromium worker (`applyWorker`) + discovery E2E suite | Implemented |
+| **State Management** | React Context API (`AuthContext`, `NotificationContext`), TanStack React Query `5.108.6` | Web global auth/alerts state; Mobile server cache & allow-listed persistence | Implemented |
+| **Validation** | `zod` `4.6.7` (server & mobile), custom field validators | Request/LLM JSON validation (resume routes + tailoring; gaps in older routes) | Implemented (Partial) |
+| **Push & Telemetry** | `expo-notifications`, Expo Push HTTP API, `@sentry/react-native` `~8.28.1` | Scheduled reminders & alerts; scrubbed mobile error tracking | Implemented |
+| **Testing & Quality** | `node --test`, Vitest `5.1.2`, React Testing Library, `jsdom` `31.0.1`, ESLint `10.16.0` | Unit, integration, contract, and migration verification | Implemented |
+| **Build, CI/CD & Hosting** | Vite `8.4.1`, Metro, Hermes, GitHub Actions, EAS Build/Updates, Vercel, Render | Multi-platform bundling, CI matrix, cron reminders, cloud deployment | Implemented |
 
 ---
 
@@ -163,28 +163,29 @@ Use this structured flow when the interviewer asks, *"Walk me through the archit
 
 Interviewers love asking *"What small or hidden libraries live underneath your framework?"* Below is the verified distinction between **Direct Dependencies** (explicitly listed in `package.json`) and key **Transitive Dependencies** (resolved inside `package-lock.json` / `node_modules`).
 
-#### A. Server (`server/package.json`) — 19 Direct Deps, 2 DevDeps, 311 Transitive Packages
-- **Direct Runtime Dependencies (19):**
-  1. `@prisma/client@^5.22.0` (database ORM client)
+#### A. Server (`server/package.json`) — 21 Direct Deps, 2 DevDeps
+- **Direct Runtime Dependencies (21):**
+  1. `@prisma/adapter-pg` + `@prisma/client` `7.10.1` (Prisma 7 PG driver adapter + ORM client)
   2. `bcryptjs@^3.0.3` (pure-JS password hashing)
-  3. `bullmq@^5.80.9` (Redis-backed job queue & workers)
+  3. `bullmq@^6.7.13` (Redis-backed job queue & workers)
   4. `cors@^2.8.6` (CORS policy middleware)
-  5. `docx@^9.7.1` (DOCX resume export generator)
-  6. `dotenv@^17.4.2` (`.env` loader)
-  7. `express@^5.2.1` (HTTP web framework)
-  8. `googleapis@^173.0.0` (Gmail API & OAuth2 client)
-  9. `ioredis@^5.11.1` (Redis client supporting `rediss://` TLS)
+  5. `docx@^9.16.2` (DOCX resume export generator)
+  6. `dotenv@^18.0.10` (`.env` loader)
+  7. `express@^5.3.0` (HTTP web framework)
+  8. `googleapis@^191.0.0` (Gmail API & OAuth2 client)
+  9. `ioredis@^6.1.1` (Redis client supporting `rediss://` TLS)
   10. `jsonwebtoken@^9.0.3` (JWT signing & verification)
-  11. `mammoth@^1.12.3` (DOCX -> text extractor)
-  12. `multer@^2.4.0` (multipart `form-data` upload handler)
-  13. `natural@^8.1.1` (NLP: `TfIdf`, `PorterStemmer`, tokenizers)
+  11. `mammoth@^1.13.1` (DOCX -> text extractor)
+  12. `multer@^2.5.0` (multipart `form-data` upload handler)
+  13. `natural@^8.2.6` (NLP: `TfIdf`, `PorterStemmer`, tokenizers)
   14. `pdf-parse@^2.4.5` (PDF text extraction)
-  15. `pdfkit@^0.20.2` (programmatic PDF export generator)
-  16. `pg@^8.22.0` (native PostgreSQL driver for CTE SQL & triggers)
-  17. `prisma@^5.22.0` (Prisma CLI & migrations—listed in `dependencies` so `npx prisma migrate` works in Render build/start)
-  18. `playwright@^1.49.1` (headless/headed Chromium automation)
-  19. `zod@^4.6.5` (runtime schema validation)
-- **Direct DevDependencies (2):** `jsdom@^30.1.0` *(missing locally in `server/node_modules`, causing 1 test file crash)*, `nodemon@^3.1.14` (dev hot reload).
+  15. `pdfkit@^0.21.0` (programmatic PDF export generator)
+  16. `pg@^8.23.1` (native PostgreSQL driver for CTE SQL & triggers)
+  17. `prisma` `7.10.1` (Prisma CLI & migrations—listed in `dependencies` so `npx prisma migrate` works in Render build/start)
+  18. `playwright@^1.65.2` (headless/headed Chromium automation)
+  19. `typescript@^7.0.2` (used by `prisma:generate` via `tsc -p tsconfig.prisma.json`)
+  20. `zod@^4.6.7` (runtime schema validation)
+- **Direct DevDependencies (2):** `jsdom@^31.0.1` (installed in `server/node_modules`, powering `platformExtractors.sync.test.js`), `nodemon@^3.1.14` (dev hot reload).
 - **Notable Transitive Dependencies Inside Server (`node_modules`):**
   - **Express 5 Core:** `router@2.2.0` (Express 5's standalone async-aware router), `body-parser@2.3.0`, `path-to-regexp@8.4.2` (Express 5 breaking wildcard syntax change), `etag@1.8.1`, `send@1.2.1`, `finalhandler@2.1.1`, `qs@6.15.3`.
   - **PostgreSQL Internals:** `pg-pool@3.14.0`, `pg-protocol@1.15.0` (binary/text wire protocol parser), `pg-types@2.2.0` (OID type converters), `pg-int8@1.0.1` (64-bit integer helper explaining `BigInt` results).
@@ -192,19 +193,19 @@ Interviewers love asking *"What small or hidden libraries live underneath your f
   - **BullMQ & Redis Internals:** `msgpackr@2.0.4` + `msgpackr-extract@3.0.4` (fast binary serialization), `cron-parser@4.9.0` (repeatable job schedules).
   - **Google Auth & JWT Internals:** `google-auth-library@10.9.0`, `gaxios@7.2.0`, `gtoken@8.0.0`, `jws@4.0.1`, `jwa@2.0.1` (HMAC/RSA JWT primitives).
 
-#### B. Web Client (`client/package.json`) — 8 Direct Deps, 15 DevDeps, 302 Transitive Packages
-- **Direct Runtime (8):** `@tailwindcss/vite@^4.3.2`, `axios@^1.16.1`, `react@^19.2.6`, `react-dom@^19.2.6`, `react-hot-toast@^2.6.0`, `react-router-dom@^7.15.1`, `recharts@^3.8.1`, `tailwindcss@^4.3.0`.
-- **Direct Dev (15):** `@eslint/js@^10.0.1`, `@testing-library/{dom,jest-dom,react,user-event}`, `@types/{react,react-dom}`, `@vitejs/plugin-react@^6.0.1`, `eslint@^10.3.0`, `eslint-plugin-{react-hooks,react-refresh}`, `globals@^17.6.0`, `jsdom@^30.1.0`, `vite@^8.0.12`, `vitest@^5.0.1`.
-- **Notable Transitive Dependencies:** `d3-array`, `d3-color`, `d3-ease`, `d3-format`, `d3-interpolate`, `d3-path`, `d3-scale`, `d3-shape`, `d3-time`, `d3-time-format`, `d3-timer` (geometry & scales powering `recharts`), `@tailwindcss/oxide@4.3.2` (Rust CSS scanner for Tailwind v4), `lightningcss@1.32.0` (fast CSS minifier/compiler), `postcss@8.5.16`, `parse5@8.0.1` (HTML parser inside JSDOM).
+#### B. Web Client (`client/package.json`) — 8 Direct Deps, 14 DevDeps, 275 Top-Level `node_modules` Packages
+- **Direct Runtime (8):** `@tailwindcss/vite@^4.3.5`, `axios@^1.22.0`, `react@^19.3.1`, `react-dom@^19.3.1`, `react-hot-toast@^2.6.1`, `react-router-dom@^7.18.7`, `recharts@^3.11.3`, `tailwindcss@^4.3.5`.
+- **Direct Dev (14):** `@eslint/js@^10.0.1`, `@testing-library/{dom,react,user-event}`, `@types/{react,react-dom}`, `@vitejs/plugin-react@^6.3.1`, `eslint@^10.16.0`, `eslint-plugin-{react-hooks,react-refresh}`, `globals@^17.15.0`, `jsdom@^31.0.1`, `vite@^8.4.1`, `vitest@^5.1.2`.
+- **Notable Transitive Dependencies:** `d3-array`, `d3-color`, `d3-ease`, `d3-format`, `d3-interpolate`, `d3-path`, `d3-scale`, `d3-shape`, `d3-time`, `d3-time-format`, `d3-timer` (geometry & scales powering `recharts`), `@tailwindcss/oxide` (Rust CSS scanner for Tailwind v4), `lightningcss` (fast CSS minifier/compiler), `postcss`, `parse5` (HTML parser inside JSDOM).
 
-#### C. Mobile App (`mobile/package.json`) — 41 Direct Deps, 5 DevDeps, 780 Transitive Packages
-- **Direct Runtime Highlights (41):** `expo@~57.0.0`, `expo-router@~55.0.21`, `react@19.2.3`, `react-native@0.86.3`, `@tanstack/react-query@^5.102.8`, `@tanstack/query-async-storage-persister@^5.102.8`, `@tanstack/react-query-persist-client@^5.102.8`, `axios@^1.20.0`, `react-hook-form@^7.87.0`, `@hookform/resolvers@^5.9.1`, `zod@^4.6.1`, `expo-secure-store@~55.0.11`, `expo-document-picker@~55.0.10`, `expo-file-system@~55.0.12`, `expo-sharing@~55.0.12`, `expo-notifications@~55.0.17`, `expo-network@~55.0.11`, `expo-linking@~55.0.10`, `expo-web-browser@~55.0.10`, `expo-updates@~55.0.20`, `@sentry/react-native@~7.11.0`, `@react-native-async-storage/async-storage@2.2.0`, `react-native-reanimated@4.3.0`, `react-native-gesture-handler@~2.30.1`, `react-native-svg@15.15.4`, `@expo/ui`, `@expo-google-fonts/inter`, `expo-application`, `expo-build-properties`, `expo-constants`, `expo-device`, `expo-font`, `expo-glass-effect`, `expo-haptics`, `expo-image`, `expo-splash-screen`, `expo-status-bar`, `expo-symbols`, `expo-system-ui`, `react-native-safe-area-context`, `react-native-screens`, `react-native-web`, `react-native-worklets`.
-- **Direct Dev (5):** `@expo/ngrok`, `@types/react`, `eslint`, `eslint-config-expo`, `typescript@~6.0.3`.
-- **Notable Transitive Dependencies:** `metro@0.84.5` (RN JS bundler), `hermes-compiler@250829098.0.17` (Hermes bytecode engine), `@sentry/{core,browser,react,cli}`, `whatwg-fetch@3.6.20`.
+#### C. Mobile App (`mobile/package.json`) — 41 Direct Deps, 5 DevDeps, 764 Top-Level `node_modules` Packages
+- **Direct Runtime Highlights (41):** `expo@~58.1.1`, `expo-router@~58.0.34`, `react@19.3.0`, `react-native@0.88.1`, `@tanstack/react-query@^5.108.6`, `axios@^1.22.0`, `react-hook-form@^7.93.0`, `@hookform/resolvers@^7.0.12`, `zod@^4.6.7`, `expo-secure-store@~58.0.3`, `expo-document-picker@~58.0.5`, `expo-file-system@~58.0.16`, `expo-sharing@~58.0.24`, `expo-notifications@~58.1.11`, `expo-network@~58.0.6`, `expo-linking@~58.0.17`, `expo-web-browser@~58.1.0`, `expo-updates@~58.0.23`, `@sentry/react-native@~8.28.1`, `@react-native-async-storage/async-storage@2.2.0`, `react-native-reanimated@4.7.1`, `react-native-gesture-handler@~3.3.0`, `react-native-svg@15.16.0`, `@expo/ui`, `@expo-google-fonts/inter`, `expo-application`, `expo-build-properties`, `expo-constants`, `expo-device`, `expo-font`, `expo-glass-effect`, `expo-haptics`, `expo-image`, `expo-splash-screen`, `expo-status-bar`, `expo-symbols`, `expo-system-ui`, `react-native-safe-area-context`, `react-native-screens`, `react-native-web`, `react-native-worklets`.
+- **Direct Dev (5):** `@expo/ngrok@^4.1.3`, `@types/react@~19.3.0`, `eslint@^9.39.5`, `eslint-config-expo@~58.0.4`, `typescript@~6.0.3`.
+- **Notable Transitive Dependencies:** `metro` (RN JS bundler), `hermes-compiler` (Hermes bytecode engine), `@sentry/{core,browser,react,cli}`, `whatwg-fetch`.
 
-#### D. Browser Extension (`browser-extension/package.json`) — 0 Direct Runtime Deps, 1 DevDep, 35 Transitive Packages
+#### D. Browser Extension (`browser-extension/package.json`) — 0 Direct Runtime Deps, 1 DevDep, 28 Top-Level `node_modules` Packages
 - **Direct Runtime:** Zero third-party runtime libraries (`manifest_version: 3`, pure vanilla JS, `fetch()`, Chrome Extension Web APIs) so CSP stays strict and bundle size stays minimal.
-- **Direct Dev (1):** `jsdom@^26.1.0` (used for automated DOM extractor contract tests across 10 platforms).
+- **Direct Dev (1):** `jsdom@^31.0.1` (used for automated DOM extractor contract tests across 10 platforms).
 
 ---
 
@@ -219,7 +220,7 @@ Interviewers love asking *"What small or hidden libraries live underneath your f
 | **Gmail Pub/Sub Push Webhooks** | **Planned** | Currently uses manual/cron `POST /api/gmail/scan` and `/import` polling | "Gmail ingestion works via user-triggered metadata polling today; Pub/Sub push is on our roadmap." |
 | **Mobile Resume File Upload** | **Implemented (Docs stale!)** | `docs/07`/`09` say mobile opens web; `mobile/app/resumes/index.tsx:134-166` implements `expo-document-picker` upload directly | "We later added native `expo-document-picker` uploads (`<= 2MB` PDF/DOCX) directly to `POST /api/resume/upload`." |
 | **In-process Reminders vs GitHub Cron** | **Both Implemented** | `server.js` runs 15m `setInterval`; `.github/workflows/reminders-cron.yml` hits `/api/notifications/run-reminders` with `x-cron-secret` | "In-process interval covers always-on hosts; GitHub Cron ensures reminders still fire if Render spins down." |
-| **Legacy `server/migrate.js`** | **Dead Legacy Code** | `server/migrate.js` references non-existent `./db/schema.sql`; superseded by Prisma SQL migrations | "Replaced by 9 ordered Prisma SQL migrations verified by `migrationChain.test.js`." |
+| **Legacy `server/migrate.js`** | **Cleaned / Removed** | Broken `server/migrate.js` (`./db/schema.sql` didn't exist) was removed; superseded by 13 Prisma SQL migrations | "Replaced by 13 ordered Prisma SQL migrations verified by `migrationChain.test.js`." |
 
 ---
 ## Chapter 4: Technology-by-Technology Deep Dive
@@ -243,13 +244,13 @@ Every technology used in TrackTrail is explained below using a consistent **10-p
 
 ---
 
-### 4.2 Express `5.2.1` (and Transitive `router`, `body-parser`, `path-to-regexp@8`)
+### 4.2 Express `5.3.0` (and Transitive `router`, `body-parser`, `path-to-regexp@8`)
 
 1. **What is it?** Minimalist HTTP web framework for Node.js. Express 5 is the major upgrade over Express 4 with native rejected-Promise handling in `async` route handlers.
-2. **Why is it used?** Structures HTTP middleware, URL routing across 15 domain route files, JSON/cookie parsing, and centralized error handling.
+2. **Why is it used?** Structures HTTP middleware, URL routing across 21 domain route files, JSON/cookie parsing, and centralized error handling.
 3. **Where is it used?** `server/server.js` and all files in `server/routes/*.js`, plus `server/middleware/*.js`.
 4. **How does it work?** Passes an incoming HTTP request sequentially through registered middleware `(req, res, next)` until a route handler calls `res.json()` / `res.sendFile()` or forwards an error to error-handling middleware `(err, req, res, next)`. Under the hood, `router@2.2.0` catches rejected Promises from `async` handlers automatically.
-5. **How is it implemented?** `server.js` configures `app.set("trust proxy", 1)`, custom `cors`, `express.json({ limit: "2mb" })`, raw JSON-error masking wrapper in production, mounts 15 modular routers under `/api/*` and `/.well-known/*`, and serves `server/public/` static legal/extension pages.
+5. **How is it implemented?** `server.js` configures `app.set("trust proxy", 1)`, custom `cors`, `express.json({ limit: "2mb" })`, raw JSON-error masking wrapper in production, mounts 21 modular routers under `/api/*` and `/.well-known/*`, and serves `server/public/` static legal/extension pages.
 6. **What problem does it solve?** Turns raw Node `http.createServer` boilerplate into clean, testable, modular REST controllers.
 7. **Alternatives:** Fastify, Hono, Koa, NestJS.
 8. **Why chosen?** Zero ceremony, maximum stability with Multer/Cors/Prisma middleware, and Express 5 eliminates `express-async-errors` workarounds.
@@ -258,11 +259,11 @@ Every technology used in TrackTrail is explained below using a consistent **10-p
 
 ---
 
-### 4.3 PostgreSQL, `pg` (`8.22.0` + `pg-pool`, `pg-types`, `pg-int8`), and Prisma ORM (`5.22.0`)
+### 4.3 PostgreSQL, `pg` (`8.23.1` + `pg-pool`, `pg-types`, `pg-int8`), and Prisma ORM (`7.10.1`)
 
 1. **What is it?** PostgreSQL is an ACID-compliant relational DBMS; Prisma is a schema-first TypeScript/JS ORM; `pg` (`node-postgres`) is the low-level parameterized SQL driver sharing connection pools (`pg-pool`).
 2. **Why is it used?** Combines Prisma's type-safe CRUD, relations, transactions, and ordered SQL migrations with raw `pg` performance for PostgreSQL analytics CTEs, partial indexes, and `PL/pgSQL` triggers.
-3. **Where is it used?** `server/prisma/schema.prisma` (22 models), `server/prisma/migrations/*/migration.sql` (9 migrations), `server/lib/prisma.js`, `server/services/{analyticsService,ingestionService,learningService,dedupService}.js`, `server/routes/*`.
+3. **Where is it used?** `server/prisma/schema.prisma` (31 models), `server/prisma/migrations/*/migration.sql` (13 migrations), `server/lib/prisma.js`, `server/services/{analyticsService,ingestionService,learningService,dedupService}.js`, `server/routes/*`.
 4. **How does it work?** `server/lib/prisma.js` exposes **both** `prisma` (`PrismaClient`) and `query(text, params)` / `getClient()` (`pg.Pool` wrapped cleanly so callers run either `prisma.trackedJob.findMany(...)` or `prisma.query("SELECT ...", [userId])`). Notice `pg-int8` returns PostgreSQL `COUNT(*)` / `BIGINT` values safely, requiring `BigInt.prototype.toJSON` handling!
 5. **How is it implemented?** Migrations define core tables plus PostgreSQL trigger `enforce_job_scope()` (`trg_jobs_enforce_scope`), `CHECK` constraint `users_status_check`, partial unique indexes (`uq_jobs_global_source_external`, `uq_jobs_private_owner_source_external`), and `BigInt.prototype.toJSON` overrides in `server.js` (string) and `lib/prisma.js` (number).
 6. **What problem does it solve?** Enforces strict relational integrity, multi-tenant job isolation at the DB engine level, and analytical window queries that plain ORMs handle poorly.
@@ -357,7 +358,7 @@ Every technology used in TrackTrail is explained below using a consistent **10-p
 
 ---
 
-### 4.10 Frontend Web Stack: React `19.2.6`, React Router `7.15.1`, Axios `1.16.1`, Tailwind CSS v4 (`@tailwindcss/vite`, `@tailwindcss/oxide`), Recharts `3.8.1` (`d3-*`), Vite `8.0.12`
+### 4.10 Frontend Web Stack: React `19.3.1`, React Router `7.18.7`, Axios `1.22.0`, Tailwind CSS v4 (`@tailwindcss/vite`, `@tailwindcss/oxide`), Recharts `3.11.3` (`d3-*`), Vite `8.4.1`
 
 1. **What is it?** React 19 UI library bundled by Vite 8 with Rollup/Rolldown chunking (`vendor-react`, `vendor-charts`), styled by Tailwind CSS v4 (Rust Oxide engine + LightningCSS), routed by React Router 7, graphed with Recharts (`d3-*` scales/shapes), and networked through Axios interceptors.
 2. **Where is it used?** `client/src/{App,api}.*`, `context/{AuthContext,NotificationContext}`, `pages/*` (12+ pages including `Dashboard`, `Analytics`, `JobDiscovery`, `MatchedJobs`, `AppliedJobs`, `ResumeTailoring`, `Resumes`, `Integrations`, `EngineApplications`, `Admin`, `Profile`, `Login`), `utils/{auth,emailParser,links}.js`.
@@ -366,9 +367,9 @@ Every technology used in TrackTrail is explained below using a consistent **10-p
 
 ---
 
-### 4.11 Mobile Stack: Expo SDK `~57`, React Native `0.86.3`, Expo Router `~55`, TanStack React Query `5.102.8`, `expo-secure-store`, `expo-document-picker`, `@sentry/react-native`
+### 4.11 Mobile Stack: Expo SDK `~58`, React Native `0.88.1`, Expo Router `~58`, TanStack React Query `5.108.6`, `expo-secure-store`, `expo-document-picker`, `@sentry/react-native`
 
-1. **What is it?** TypeScript React Native mobile client built via Expo SDK 57, Hermes bytecode engine, and Metro bundler, using file-based Expo Router v55.
+1. **What is it?** TypeScript React Native mobile client built via Expo SDK 58, Hermes bytecode engine, and Metro bundler, using file-based Expo Router.
 2. **Where is it used?** `mobile/app/**`, `mobile/services/{api,tokenStore,push,monitoring,session,queryPersistence,network,resume}.ts`, `mobile/providers/{AuthProvider,QueryProvider}.tsx`, `mobile/utils/deep-links.ts`.
 3. **Key Implementation Highlights:**
    - Tokens live ONLY in encrypted `expo-secure-store` (`AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`), never `AsyncStorage`.
@@ -380,19 +381,19 @@ Every technology used in TrackTrail is explained below using a consistent **10-p
 
 ---
 
-### 4.12 Testing, Validation & CI/CD Tooling (`node --test`, Vitest `5.0.1`, RTL, `jsdom`, GitHub Actions, EAS, Vercel, Render)
+### 4.12 Testing, Validation & CI/CD Tooling (`node --test`, Vitest `5.1.2`, RTL, `jsdom`, GitHub Actions, EAS, Vercel, Render)
 
 1. **What is it?** Node built-in test runner (`node:test`) runs backend, mobile, and extension suites without heavy Jest overhead; Vitest + JSDOM + `@testing-library/react` tests Web React components; GitHub Actions runs CI + scheduled cron reminders + EAS mobile builds.
 2. **Where is it used?** `server/tests/**`, `client/src/test/**`, `mobile/tests/**`, `browser-extension/tests/**`, `.github/workflows/{ci,reminders-cron,mobile-release}.yml`, `client/vercel.json`.
-3. **Key Implementation Highlights:** Server tests include `tests/helpers/prismaClientFallback.js` so unit tests run cleanly even before `prisma generate`; `tests/accounts/migrationChain.test.js` runs against real PostgreSQL in CI (`postgres:16`); `vercel.json` configures SPA rewrites (`/(.*) -> /index.html`); `reminders-cron.yml` triggers `POST /api/notifications/run-reminders` securely.
+3. **Key Implementation Highlights:** Server tests include `tests/helpers/prismaClientFallback.js` so unit tests run cleanly even before `prisma generate`; `tests/accounts/migrationChain.test.js` runs against real PostgreSQL in CI (`postgres:19`); `vercel.json` configures SPA rewrites (`/(.*) -> /index.html`); `reminders-cron.yml` triggers `POST /api/notifications/run-reminders` securely.
 
 ---
 ## Chapter 5: System Architecture
 
 ### 5.1 High-Level Architectural Style
 TrackTrail follows a **Modular Monolith API + Separated Asynchronous Worker Architecture** serving **three distinct client platforms** over one unified REST API and PostgreSQL database:
-- **Client Layer (Zero Direct DB/LLM Access):** React 19 Web SPA (`client/`), Expo SDK 57 React Native App (`mobile/`), and Manifest V3 Chrome Extension (`browser-extension/`).
-- **API Process (`server/server.js`):** Stateless HTTP gateway built on Express 5 running 15 domain route modules, middleware security pipeline, synchronous CRUD/Gmail scans, in-process Resume Tailoring sessions (`tailoring_sessions`), 15-minute reminder intervals, and 24-hour session cleanup.
+- **Client Layer (Zero Direct DB/LLM Access):** React 19 Web SPA (`client/`), Expo SDK 58 React Native App (`mobile/`), and Manifest V3 Chrome Extension (`browser-extension/`).
+- **API Process (`server/server.js`):** Stateless HTTP gateway built on Express 5 running 21 domain route modules, middleware security pipeline, synchronous CRUD/Gmail syncs, in-process Resume Tailoring sessions (`tailoring_sessions`), 15-minute reminder intervals, deleted-job 30-day archive cleanup, and 24-hour session cleanup.
 - **Data & Queue Layer:** PostgreSQL (via Prisma ORM + raw `pg.Pool`) for durable relational truth, plus Redis (`ioredis`) backing 5 active BullMQ queues (`scrape`, `ingest`, `match`, `apply`, `analytics`) and atomic fixed-window rate limits.
 - **Standalone Worker Process (`server/worker.js`):** Runs continuously outside HTTP threads to execute scraping across 10 boards, job ingestion & dedup, TF-IDF matching, Chromium auto-apply via Playwright, and daily global catalog analytics rollups.
 
@@ -408,12 +409,12 @@ flowchart LR
 
     subgraph API["Express 5 API Gateway (server.js)"]
         MW["CORS + JSON/Cookie + RateLimit + JWT/tokenVersion + RBAC"]
-        Routes["15 Domain Routers (/api/*, /.well-known/*)"]
+        Routes["21 Domain Routers (/api/*, /.well-known/*)"]
         Timers["15m Reminders + 24h Session Purge (.unref)"]
     end
 
     subgraph Data["Persistence & Queues"]
-        PG["PostgreSQL (22 Models, Triggers, Partial Indexes)"]
+        PG["PostgreSQL (31 Models, Triggers, Partial Indexes)"]
         Redis["Redis (BullMQ Queues + Apply/Scrape Limiters)"]
     end
 
@@ -463,9 +464,9 @@ Trace what happens when a user clicks **Save Job** from the React dashboard or E
 - **Detailed Answer (Simple English):**
   - *Simple definition:* Express is the routing and middleware framework that listens for HTTP requests and sends responses in Node.js.
   - *Technical explanation:* Express 5 (`5.2.1`) natively catches rejected Promises returned by `async` route handlers and automatically forwards them to Express error-handling middleware `(err, req, res, next)`. In Express 4, an unhandled `throw` or rejected `await` inside an `async` handler crashed the Node process unless manually wrapped in `try/catch` or `express-async-errors`. Express 5 also updates `path-to-regexp` (`8.4.2`), requiring named wildcard parameters rather than bare `*` paths.
-- **Project-Specific Implementation Example:** In `server/server.js`, all 15 route routers use clean `async (req, res)` handlers, and `server.js` configures `app.set("trust proxy", 1)` (critical behind Render's TLS reverse proxy so `req.ip` and cookie `Secure` attributes resolve accurately) alongside a global production 5xx JSON wrapper (`server.js:57-69`).
-- **Relevant File / Module Reference:** `server/server.js`, `server/package.json` (`express@^5.2.1`, transitive `router@2.2.0`, `path-to-regexp@8.4.2`).
-- **Short Interview-Ready Answer (30–60 Seconds):** "We used Express 5 (`5.2.1`) because its upgraded `router@2.2.0` natively catches Promise rejections inside `async` route handlers instead of silently hanging or crashing the server like Express 4 could. We paired it with `app.set('trust proxy', 1)` for Render's proxy headers, a 2 MB JSON body cap, and 15 modular routers separated from our BullMQ worker runtime."
+- **Project-Specific Implementation Example:** In `server/server.js`, all 21 route routers use clean `async (req, res)` handlers, and `server.js` configures `app.set("trust proxy", 1)` (critical behind Render's TLS reverse proxy so `req.ip` and cookie `Secure` attributes resolve accurately) alongside a global production 5xx JSON wrapper (`server.js:57-69`).
+- **Relevant File / Module Reference:** `server/server.js`, `server/package.json` (`express@^5.3.0`, transitive `router`, `path-to-regexp`).
+- **Short Interview-Ready Answer (30–60 Seconds):** "We used Express 5 (`5.3.0`) because its upgraded router natively catches Promise rejections inside `async` route handlers instead of silently hanging or crashing the server like Express 4 could. We paired it with `app.set('trust proxy', 1)` for Render's proxy headers, a 2 MB JSON body cap, and 21 modular routers separated from our BullMQ worker runtime."
 - **Possible Follow-Up Questions:** How does middleware ordering work in Express? What does `app.set('trust proxy', 1)` affect in rate limiting and cookies? How does Express 5 `path-to-regexp@8` handle wildcard routes?
 
 ### Q6.2 [Level 2 - Project Implementation] Explain how `BigInt.prototype.toJSON` differs between `server.js` and `lib/prisma.js`, and why that bug-prevention trick matters.
@@ -509,7 +510,7 @@ Trace what happens when a user clicks **Save Job** from the React dashboard or E
 ## Chapter 7: Frontend Interview Questions
 
 ### Q7.1 [Level 1 - Fundamentals] How is the React 19 Web Client structured and routed?
-- **Detailed Answer (Simple English):** Built with React `19.2.6`, Vite `8.0.12`, Tailwind CSS `v4`, and React Router `7.15.1` (`client/src/App.jsx`). Public routes (`/login`, `/forgot-password`, `/reset-password`) sit alongside `ProtectedRoute` pages (`/dashboard`, `/analytics`, `/jobs`, `/discovery`, `/matched`, `/applied`, `/engine-applications`, `/integrations`, `/tailor`, `/resumes`, `/profile`) and `AdminRoute` (`/admin`). Global auth and notifications live in React Context (`AuthContext`, `NotificationContext`), and an `ErrorBoundary` prevents white-screen crashes.
+- **Detailed Answer (Simple English):** Built with React `19.3.1`, Vite `8.4.1`, Tailwind CSS `v4`, and React Router `7.18.7` (`client/src/App.jsx`). Public routes (`/login`, `/forgot-password`, `/reset-password`) sit alongside `ProtectedRoute` pages (`/dashboard`, `/analytics`, `/jobs`, `/discovery`, `/matched`, `/applied`, `/engine-applications`, `/integrations`, `/tailor`, `/resumes`, `/profile`) and `AdminRoute` (`/admin`). Global auth and notifications live in React Context (`AuthContext`, `NotificationContext`), and an `ErrorBoundary` prevents white-screen crashes.
 - **Relevant File / Module Reference:** `client/src/App.jsx`, `client/src/context/{AuthContext,NotificationContext}.jsx`, `client/src/components/{ProtectedRoute,AdminRoute,ErrorBoundary}.jsx`.
 - **Short Interview-Ready Answer (30–60 Seconds):** "The web app is a React 19 + Vite 8 SPA routed with React Router 7 and styled with Tailwind CSS v4. Global session state and notifications use Context providers, sensitive routes are guarded by `ProtectedRoute` and `AdminRoute` (with server verification as the real boundary), and `vercel.json` rewrites all sub-paths to `index.html`."
 
@@ -542,13 +543,15 @@ Trace what happens when a user clicks **Save Job** from the React dashboard or E
 
 ## Chapter 8: Database and DBMS Questions
 
-### Q8.1 [Level 1 - Fundamentals] Describe TrackTrail's 22-table PostgreSQL schema and key entity relationships.
-- **Detailed Answer (Simple English):** TrackTrail models three connected domains across **22 Prisma models**:
+### Q8.1 [Level 1 - Fundamentals] Describe TrackTrail's 31-model PostgreSQL schema and key entity relationships.
+- **Detailed Answer (Simple English):** TrackTrail models five connected domains across **31 Prisma models**:
   1. **Identity, Auth & Notifications (6):** `User` (`users`), `UserSession` (`user_sessions` w/ self-referential `replacedById` and `familyId`), `PushDevice` (`push_devices`), `NotificationPreference` (`notification_preferences`), `NotificationLog` (`notification_log`), `Notification` (`notifications`).
   2. **Tracker, Ingestion & Matching Engine (9):** `TrackedJob` (`tracked_jobs`), `job_sources`, `companies`, `jobs`, `applications` (1:1 via `@unique job_id`), `match_scores` (unique per `job_id + profile_id + method`), `scrape_runs`, `analytics_daily` (unique `date`), `user_profile` (unique `user_id`).
   3. **Truthful Resume Tailoring Engine (7):** `Resume` (`resumes`), `ResumeFact` (`resume_facts` linked via `CASCADE`), `JobDescription` (`job_descriptions`), `ResumeAnalysis` (`resume_analyses`), `ResumeVersion` (`resume_versions`), `ResumeChange` (`resume_changes`), `TailoringSession` (`tailoring_sessions`).
-- **Relevant File / Module Reference:** `server/prisma/schema.prisma`, `server/prisma/migrations/*/migration.sql` (9 ordered SQL migrations).
-- **Short Interview-Ready Answer (30–60 Seconds):** "Our PostgreSQL database contains 22 relational models across three cohesive areas: multi-device auth/notifications (`users`, `user_sessions`, `notifications`), the job tracking & engine pipeline (`tracked_jobs`, `jobs`, `job_sources`, `match_scores`, `applications`, `analytics_daily`), and structured resume tailoring (`resumes`, `resume_facts`, `resume_versions`, `resume_changes`, `tailoring_sessions`)."
+  4. **Workspace Features, Soft-Delete & Audit (7):** `SavedJob` (`saved_jobs`), `JobNote` (`job_notes`), `JobReminder` (`job_reminders`), `ApplicationHistory` (`application_history`), `SavedJobFilter` (`saved_job_filters`), `SystemActivity` (`system_activities`), `JobDeletionLog` (`job_deletion_logs`).
+  5. **Gmail Sync & Opportunity Discovery (2):** `GmailOpportunity` (`gmail_opportunities`), `GmailProcessedMessage` (`gmail_processed_messages`).
+- **Relevant File / Module Reference:** `server/prisma/schema.prisma`, `server/prisma/migrations/*/migration.sql` (13 ordered SQL migrations).
+- **Short Interview-Ready Answer (30–60 Seconds):** "Our PostgreSQL database contains 31 relational models across identity/notifications, the job ingestion & matching engine, evidence-constrained resume tailoring, workspace history/notes/reminders/audit logs, and Gmail opportunity discovery."
 
 ### Q8.2 [Level 2 - Project Implementation] Why does TrackTrail need TWO partial unique indexes on `jobs`, and how does PostgreSQL handle `NULL` in `UNIQUE` constraints?
 - **Detailed Answer (Simple English):**
@@ -702,16 +705,16 @@ Trace what happens when a user clicks **Save Job** from the React dashboard or E
 
 <!-- DIAGRAM: 05_resume_tailoring_guardrails.png -->
 
-### Q12.1 [Level 1 - Fundamentals] Summarize TrackTrail's 15 REST API route groups and HTTP status conventions.
-- **Detailed Answer (Simple English):** Mounted inside `server/server.js` across 15 domain route modules:
-  - `/api/auth`: Register, login, refresh, logout, logout-all, forgot/reset password, delete account (`200`, `201`, `400`, `401`, `403 account_blocked`, `409 refresh_in_progress` / last-admin).
-  - `/api/jobs` & `/api/companies` & `/api/sources`: Tracked CRUD + `engineBridge`, company metadata, global/private sources.
-  - `/api/gmail`: OAuth connect/callback, metadata scan (`/scan`), batch import (`/import`), disconnect.
+### Q12.1 [Level 1 - Fundamentals] Summarize TrackTrail's 21 REST API route groups and HTTP status conventions.
+- **Detailed Answer (Simple English):** Mounted inside `server/server.js` across 21 domain route modules:
+  - `/api/auth` & `/api/dashboard`: Register, login, refresh, logout, logout-all, forgot/reset password, delete account, role capabilities, and aggregated dashboard state (`200`, `201`, `400`, `401`, `403 account_blocked`, `409 refresh_in_progress` / last-admin).
+  - `/api/jobs`, `/api/job-history`, `/api/bookmarks`, `/api/notes`, `/api/reminders`, `/api/filters`, `/api/companies`, `/api/sources`: Tracked CRUD + `engineBridge`, 30-day deleted-job recovery/audit, bookmarks, notes, reminders, saved filters, company metadata, and global/private sources.
+  - `/api/gmail`: OAuth connect/callback, incremental MIME sync (`/sync`, `/scan`), opportunities (`/opportunities`), batch import (`/import`), disconnect.
   - `/api/resume`: Upload PDF/DOCX (`multer` 2MB), list/activate/delete, `/analyze`, cached `/match-analysis/:jobKey`, async `/tailor`, poll `/sessions/:id`, diff `/versions/:id/preview`, `/versions/:id/approve`, stream `/versions/:id/export`.
-  - `/api/engine-jobs`, `/api/scrape`, `/api/apply`, `/api/analytics`, `/api/profile`, `/api/notifications`, `/api/admin`, `/.well-known` (`apple-app-site-association` & Android `assetlinks.json` for verified Universal/App Links!).
+  - `/api/engine-jobs`, `/api/scrape`, `/api/ingest`, `/api/apply`, `/api/analytics`, `/api/profile`, `/api/notifications`, `/api/admin`, `/.well-known` (`apple-app-site-association` & Android `assetlinks.json` for verified Universal/App Links!).
   - Uses semantic HTTP codes: `200`, `201`, `202 Accepted` (async scrape/apply queued to BullMQ!), `400`, `401`, `403`, `404` (returned when accessing another user's private job/resume so existence isn't leaked!), `409`, `429` (`Retry-After`), `500`/`502`.
 - **Relevant File / Module Reference:** `server/server.js`, `server/routes/*.js`.
-- **Short Interview-Ready Answer (30–60 Seconds):** "Our Express 5 gateway exposes 15 modular routers following REST semantics—like `202 Accepted` when queuing scrape or Playwright apply jobs, `404` when hiding unauthorized tenant records, `409 refresh_in_progress` on benign concurrent token refreshes, plus `/.well-known` endpoints for verified Android App Links and iOS Universal Links."
+- **Short Interview-Ready Answer (30–60 Seconds):** "Our Express 5 gateway exposes 21 modular routers following REST semantics—like `202 Accepted` when queuing scrape or Playwright apply jobs, `404` when hiding unauthorized tenant records, `409 refresh_in_progress` on benign concurrent token refreshes, plus `/.well-known` endpoints for verified Android App Links and iOS Universal Links."
 
 ### Q12.2 [Level 3 - Intermediate] Explain the Adapter + Factory architecture powering the 10 Job Boards (`server/adapters/`).
 - **Detailed Answer (Simple English):** TrackTrail integrates with **10 external job platforms**: Greenhouse, Remotive, Arbeitnow, The Muse, HackerNews, RemoteOK, LinkedIn, Naukri, Indeed, and Wellfound, plus a generic fallback. Rather than writing duplicate retry, header, timeout, and DTO-normalization logic in 10 files, `server/adapters/createJobBoardAdapter.js` implements the **Factory Pattern**. Each specific adapter passes only its target API URL / parser callback, and the factory standardizes HTTP error handling, timeouts, and normalized output shape `{ title, company, location, url, externalJobId, description, sourceName }` before `ingestWorker` computes SHA-256 fingerprints (`dedupService.js`)!
@@ -884,20 +887,20 @@ Interviewers who actually clone your GitHub repo open files directly and point a
 
 | Package | Runner & Key Libraries | Local Run Command Observed | Exact Verified Local Result | Root Cause of Skips / Failures |
 | :--- | :--- | :--- | :--- | :--- |
-| **`server/`** | Node `node --test` + `prismaClientFallback.js` + real PG tests + Playwright | `npm test` | **309** collected: **281 pass**, **1 fail**, **27 skipped** | **1 fail:** `platformExtractors.sync.test.js` crashed missing `jsdom` in `server/node_modules` (blocking its 3 tests from registering). **27 skipped:** `7` require `TEST_DATABASE_URL` (PostgreSQL), `20` Playwright E2E tests skip (`# no Chromium available`). Also `.prisma/client/default` isn't generated locally so `prismaClientFallback.js` mocks Prisma. |
-| **`client/`** | Vitest `5.0.1` + `@testing-library/react` + `jsdom` | `npx vitest run --maxWorkers=1 --no-file-parallelism` | **9 files / 54 tests: 54 pass, 0 fail** | Note: Under default multi-worker load earlier alongside parallel tests, Vitest fork startup timed out; running serially passes 54/54 cleanly! |
-| **`mobile/`** | Node `node --test "tests/**/*.test.cjs"` | `node --test "tests/**/*.test.cjs"` | **75 pass, 0 fail, 0 skipped** | Tests token rotation, single-flight refresh, `GET` vs `POST` retry safety, SecureStore/allowlist privacy, notification routing, deep-link validation, and bundle checks (`verify-bundle.js`). |
-| **`browser-extension/`** | Node `node --test` + `jsdom` | `npm test` | **92 pass, 0 fail, 0 skipped** | Verifies DOM extraction across 10 platforms (`platform-extractors.js`), JD parsing, and MV3 API contracts cleanly offline. |
+| **`server/`** | Node `node --test` + `prismaClientFallback.js` + real PG tests + Playwright | `npm test` | **381** collected: **353 pass**, **0 fail**, **28 skipped** | `jsdom` is installed and `platformExtractors.sync.test.js` passes cleanly. **28 skipped:** `8` require `TEST_DATABASE_URL` (PostgreSQL), `20` Playwright E2E tests skip (`# no Chromium available`). When `prisma generate` has not run, `prismaClientFallback.js` provides a fallback client for offline tests. |
+| **`client/`** | Vitest `5.1.2` + `@testing-library/react` + `jsdom` | `npm test` (`vitest run`) | **13 files / 84 tests: 84 pass, 0 fail** | ESLint clean (`0` errors) and Vite 8 production build succeeds. |
+| **`mobile/`** | Node `node --test "tests/**/*.test.cjs"` | `NODE_PATH=..\server\node_modules npm test` | **84 pass, 0 fail, 0 skipped** | Tests token rotation, single-flight refresh, `GET` vs `POST` retry safety, SecureStore/allowlist privacy, notification routing, deep-link validation, role boundaries, and Metro bundle checks (`verify-bundle.js`). |
+| **`browser-extension/`** | Node `node --test` + `jsdom` | `npm test` | **99 pass, 0 fail, 0 skipped** | Verifies DOM extraction across 6 platforms (`platform-extractors.js`), JD parsing, role gating, resumes, Gmail sync, and MV3 API contracts cleanly offline. |
 
-- **Critical Interview Tip (Local vs Docs Discrepancy):** Remember `docs/10` / `README.md` say `532 / 532` tests passed under a full CI snapshot where PostgreSQL 16 + generated Prisma client + Chromium + `server` `jsdom` are installed. In an interview about your local checkout, always state both: *what passes in GitHub Actions with PostgreSQL/Playwright vs what the clean local unit/offline suite executes right here (`502` total passing right now once `client` runs serially: `281 + 54 + 75 + 92`)!* That level of truth wins instant senior-engineer respect.
+- **Critical Interview Tip (Local vs CI):** State clearly that all **648 tests** define the complete suite across CI (`PostgreSQL 19` service runs the 8 real-DB tests), while the local offline run executes **620 passing tests** with only the 28 Postgres/Chromium environment-gated tests skipped!
 
 ### Q15.2 How do `.github/workflows/ci.yml`, `reminders-cron.yml`, and `mobile-release.yml` automate CI/CD?
 - **Detailed Answer (Simple English):**
-  1. **`.github/workflows/ci.yml`:** Provisions a live `postgres:16` service container, installs server/client/mobile/extension dependencies, runs `prisma generate` + ordered SQL migration chain tests (`migrationChain.test.js` verifying triggers & partial indexes!), executes unit/integration suites across all 4 packages, runs `client` ESLint + production Vite build (`vite build`), and runs `mobile` `tsc` + `verify-bundle.js`.
+  1. **`.github/workflows/ci.yml`:** Provisions a live `postgres:19` service container on Node 26, installs server/client/mobile/extension dependencies, runs `prisma generate` + ordered SQL migration chain tests (`migrationChain.test.js` verifying triggers & partial indexes!), executes unit/integration suites across all 4 packages, runs `client` ESLint + production Vite build (`vite build`), and runs `mobile` `tsc` + `verify-bundle.js`.
   2. **`.github/workflows/reminders-cron.yml`:** Fires scheduled HTTP POST requests to `${API_URL}/api/notifications/run-reminders` carrying `x-cron-secret` checked with SHA-256 `crypto.timingSafeEqual` so free-tier API instances that sleep still send deadline alerts!
   3. **`.github/workflows/mobile-release.yml` + `mobile/eas.json`:** Separates `development`, `preview` (staging), and `production` profiles cleanly via Expo Application Services (EAS) + OTA (`expo-updates`), requiring HTTPS API targets and privacy flags (`no backups`, scrubbed Sentry) on release builds!
 - **Relevant File / Module Reference:** `.github/workflows/{ci,reminders-cron,mobile-release}.yml`, `client/vercel.json`, `mobile/eas.json`, `mobile/app.config.ts`.
-- **Short Interview-Ready Answer (30–60s):** "GitHub Actions (`ci.yml`) spins up real PostgreSQL 16 to test all 9 ordered migrations and database triggers alongside backend, Vitest web, mobile, and extension test suites. Meanwhile `reminders-cron.yml` triggers deadline reminders over `timingSafeEqual`-protected cron webhooks, `vercel.json` serves the SPA, and `mobile-release.yml` drives staged EAS builds."
+- **Short Interview-Ready Answer (30–60s):** "GitHub Actions (`ci.yml`) spins up real PostgreSQL 19 on Node 26 to test all 13 ordered migrations and database triggers alongside backend, Vitest web, mobile, and extension test suites. Meanwhile `reminders-cron.yml` and `deleted-jobs-cleanup-cron.yml` trigger reminders and 30-day archive cleanup over `timingSafeEqual`-protected cron webhooks, `vercel.json` serves the SPA, and `mobile-release.yml` drives staged EAS builds."
 
 ---
 
@@ -961,7 +964,7 @@ Interviewers who actually clone your GitHub repo open files directly and point a
 *(Tough architectural stress-tests interviewers throw to check if you actually made trade-offs consciously.)*
 
 ### X18.1 "Why use BOTH Prisma ORM AND raw `pg.Pool` (`pg`) in one backend? Doesn't that waste DB connections?"
-- **Strong Defense:** "Yes—running PrismaClient alongside `pg.Pool` opens two separate pools per Node process, which we manage via Neon's pooled connection string and deliberate separation of concerns: Prisma owns schema modeling, migrations, transactional safety (`$transaction`), and ergonomic relation queries across 22 tables, while raw `pg` handles parameterized PostgreSQL CTEs (`WINDOW_SQL` in `analyticsService.js`), JSONB weight updates (`learningService.js`), and PostgreSQL triggers that Prisma PSL cannot express natively. At 100x scale with many Node pods, migrating custom SQL to `$queryRaw` on Prisma (sharing 1 pool!) or tuning `connection_limit` resolves pool duplication cleanly."
+- **Strong Defense:** "Yes—running PrismaClient alongside `pg.Pool` opens pools configured via Neon's pooled connection string and deliberate separation of concerns: Prisma 7 (`@prisma/adapter-pg`) owns schema modeling, migrations, transactional safety (`$transaction`), and ergonomic relation queries across 31 tables, while raw `pg` handles parameterized PostgreSQL CTEs (`WINDOW_SQL` in `analyticsService.js`), dynamic Job History SQL filters/facets (`services/jobHistoryService.js`), JSONB weight updates (`learningService.js`), and PostgreSQL triggers that Prisma PSL cannot express natively."
 
 ### X18.2 "You already have `visibleJobWhere(userId)` in JavaScript—why write a PostgreSQL trigger `trg_jobs_enforce_scope` too? Triggers hide business logic!"
 - **Strong Defense:** "Normally I avoid heavy domain triggers in SQL, but **multi-tenant data isolation** is a security invariant, not ordinary business logic. Putting `enforce_job_scope()` on `BEFORE INSERT OR UPDATE ON jobs` ensures that even a quick script, raw SQL migration, or buggy future PR cannot accidentally save a user's private job with `owner_user_id = NULL` and broadcast their private data to every TrackTrail user. Notice `app` logic (`visibility.js`) still drives reads cleanly, while the DB trigger acts strictly as an unbypassable write guardrail (`SQLSTATE 23514`)."
@@ -992,7 +995,7 @@ Reviewing this table before an interview turns **every weakness into proof of se
 | **4. `average_response_time_hours: null`** | Returned as `null` intentionally because `tracked_jobs.updated_at` has no `@updatedAt` / stage-change log. | `server/services/analyticsService.js`, `schema.prisma` | *"Intentionally honest rather than showing fake zero-hour metrics; upgrading requires an append-only `application_status_events` table."* |
 | **5. In-Process Rate Limiter & Tailoring** | `middleware/rateLimit.js` (`Map`) and `TailoringSession` run in single-instance Express RAM instead of Redis/BullMQ. | `server/middleware/rateLimit.js`, `server/services/resumeTailoring/service.js:1026` | *"Fine for 1 API instance on Render; horizontal scaling requires Redis counters and moving tailoring onto BullMQ."* |
 | **6. Synchronous Gmail Polling Cap** | Manual `POST /api/gmail/scan` pulls `<= 100` headers per HTTP request; no background Gmail Pub/Sub `users.watch` sync yet. | `server/routes/gmailRoutes.js` | *"MVP simplicity without Google Cloud Pub/Sub webhook infra; upgrade uses `users.watch` + incremental `historyId` sync."* |
-| **7. Local Tooling & Code Hygiene** | `jsdom` missing in `server/node_modules` (1 crashed test file), `.prisma/client/default` ungenerated locally (`prismaClientFallback.js` stubs), unused `dedupQueue`, dead `server/migrate.js`, Zod only enforced consistently on resume routes (older routes return `err.message` in non-prod and do ad-hoc validation). | `server/queue/index.js`, `server/migrate.js`, `server/routes/*.js`, `server/tests/` | *"Re-installing clean CI deps (`npm ci && npx prisma generate`) aligns local tests with CI; long-term cleanup deletes `migrate.js` & `dedupQueue` and applies Zod validation middleware across all 15 routers."* |
+| **7. Code Hygiene & Schema Validation** | Unused `dedupQueue` export kept for compatibility; Zod enforced cleanly on resume routes while older routes still use ad-hoc validation (`services/textUtils.js` centralizes integer ID parsing & regex escaping; dead `migrate.js` & unused `@testing-library/jest-dom` removed). | `server/queue/index.js`, `server/services/textUtils.js`, `server/routes/*.js` | *"After cleaning up dead `migrate.js` and consolidating duplicate email/job-history/UI helpers, the main remaining hygiene improvement is uniform Zod request validation across legacy routers."* |
 
 ---
 
@@ -1005,8 +1008,8 @@ If an interviewer asks *"What are the next 5 things you would ship in v2?"*, pre
    - Ensure `applyEngine.js` wraps headless browser tabs in `try/finally { await page.close(); }` cleanly on `pending_review` / `needs_captcha`.
 2. **Security & Code Hygiene (Week 2):**
    - Encrypt stored Gmail OAuth refresh tokens at rest in PostgreSQL using AES-256-GCM envelope encryption (`OAuth_ENCRYPTION_KEY`).
-   - Apply unified `zod` validation middleware and centralized error classes across all 15 Express routes (not just `resumeRoutes`).
-   - Replace in-memory `middleware/rateLimit.js` with shared Redis sliding-window Lua counters and remove dead `server/migrate.js` + unused `dedupQueue`.
+   - Apply unified `zod` validation middleware and centralized error classes across all 21 Express route modules (not just `resumeRoutes`).
+   - Replace in-memory `middleware/rateLimit.js` with shared Redis sliding-window Lua counters and evaluate retiring unused `dedupQueue` (dead `server/migrate.js` and unused `@testing-library/jest-dom` have already been removed).
 3. **Database & Search Scalability (Weeks 3–4):**
    - Move `Resume.fileBytes` from PostgreSQL `bytea` into S3 / Cloudflare R2 pre-signed storage.
    - Replace the 500-row JS sort in `engineJobsRoutes.js` with indexed SQL `LEFT JOIN` + keyset cursor pagination.
@@ -1048,22 +1051,22 @@ If an interviewer asks *"What are the next 5 things you would ship in v2?"*, pre
 *(Read this 5-minute summary right before entering your interview!)*
 
 ### Quick Numbers & Constants to Remember
-- **Codebase Scale (Verified Locally):** `395` code files, `55,099` LOC (`server`: 155 / 19.8k, `client`: 55 / 8.3k, `mobile`: 159 / 17.2k, `extension`: 26 / 9.7k).
-- **Database:** `22` Prisma models, `9` ordered SQL migrations, `trg_jobs_enforce_scope` trigger (`SQLSTATE 23514`), dual partial unique indexes (`uq_jobs_global_source_external`, `uq_jobs_private_owner_source_external`), `uq_tracked_jobs_user_engine_job`, `uq_notifications_user_dedupe`.
+- **Codebase Scale (Verified Locally):** `458` JS/TS code files, `80,447` JS/TS LOC (`server`: 170 / 35.0k, `client`: 71 / 15.3k, `mobile`: 195 / 22.9k, `extension`: 22 / 7.3k); `470` files / `83,734` LOC including HTML/CSS.
+- **Database:** `31` Prisma models (`Prisma 7.10.1` + `@prisma/adapter-pg`), `13` ordered SQL migrations, `trg_jobs_enforce_scope` trigger (`SQLSTATE 23514`), dual partial unique indexes (`uq_jobs_global_source_external`, `uq_jobs_private_owner_source_external`), `uq_tracked_jobs_user_engine_job`, `uq_notifications_user_dedupe`.
 - **Auth & Sessions:** Access JWT = **`15 min`**, `bcryptjs` salt cost = **`10`**, Refresh & Reset tokens = **256-bit random -> SHA-256 hash**, Reset TTL = **`15 min`**, Concurrency grace window (`REUSE_GRACE_MS`) = **`10,000 ms`**, Session purge = **24h interval deleting >7d expired**, Mobile proactive refresh = **`< 45s` left**, Legacy fallback = **`7 days`** (no `x-client`).
-- **Gmail Ingestion:** Query range `1–365d`, `SCAN_BATCH = 10` parallel fetches, `headroom = min(limit * 2, 100)`, `format: "metadata"` (`SCAN_HEADERS` 6 headers), Keep threshold: **`score >= 4 || (score >= 3 && (isAts || (company && role)))`**.
-- **Matching & Tailoring:** Job feed score = **`0.6 * TF-IDF cosine + 0.4 * weighted skill overlap`** over **`200`** recent jobs (`>= 70` -> `'matched'`), `skill_weights` clamped **`[0.1, 3.0]`**; Tailoring upload limit **`2 MB`** (magic bytes `%PDF-` / `PK`), ~200 curated skills (`~`/`=`), ops restricted strictly to **`reorder` & `rewrite`**, 4 exports (`PDF`, `DOCX`, `MD`, `TXT`).
-- **Queues & Limits:** Active BullMQ queues = **`scrape`, `ingest`, `match`, `apply`, `analytics`** (`dedupQueue` unused), `applyWorker` concurrency = **`2`**, BullMQ rate limit = **`5/min`**, Redis domain limit = **`5 applies/hr/domain`** & **`6 scrapes/hr/user`**, Reminders every **`15m`** (+ GitHub cron).
-- **Verified Local Test Snapshot:** `server` (`281 pass, 1 crashed file missing jsdom, 27 skipped PG/Chromium`), `client` (`54/54 pass` serial), `mobile` (`75/75 pass`), `extension` (`92/92 pass`).
+- **Gmail Ingestion:** `format: "full"` MIME extraction (`emailOpportunityExtractor.js`) persisting structured `gmail_opportunities` & `gmail_processed_messages`; query range `1–365d`.
+- **Matching & Tailoring:** Job feed score = **`0.6 * TF-IDF cosine + 0.4 * weighted skill overlap`** over **`200`** recent jobs (`>= 70` -> `'matched'`), `skill_weights` clamped **`[0.1, 3.0]`**; Tailoring upload limit **`2 MB`** (magic bytes `%PDF-` / `PK`), ~200 curated skills (`~`/`=`), ops restricted strictly to **`reorder` & `rewrite`**, 5 exports (`PDF`, `DOCX`, `HTML`, `MD`, `TXT`).
+- **Queues & Limits:** Active BullMQ queues = **`scrape`, `ingest`, `match`, `apply`, `analytics`** (`dedupQueue` unused), `applyWorker` concurrency = **`2`**, BullMQ rate limit = **`5/min`**, Redis domain limit = **`5 applies/hr/domain`** & **`6 scrapes/hr/user`**, Reminders every **`15m`** (+ GitHub cron), Deleted job 30-day archive cleanup every **`12h`** (+ GitHub cron).
+- **Verified Local Test Snapshot:** `server` (`353 pass, 28 skipped PG/Chromium, 0 fail`), `client` (`84/84 pass`), `mobile` (`84/84 pass`), `extension` (`99/99 pass`).
 
 ### Top 8 "Gotchas" — Never State Wrongly!
-1. Do NOT claim Gmail scans download full HTML bodies -> they use **`format: "metadata"` + `snippet`**.
+1. Do NOT claim Gmail scans store raw HTML email bodies -> `gmailSyncService.js` fetches `format: "full"` MIME in memory, persists only extracted opportunities (`gmail_opportunities`) + dedup keys (`gmail_processed_messages`).
 2. Do NOT claim Resume Tailoring runs in BullMQ -> `TailoringSession` runs **in-process in Express**, whereas `scrape`/`ingest`/`match`/`apply`/`analytics` run in **`worker.js`**.
 3. Do NOT claim `dedupQueue` runs a worker -> dedup executes **synchronously in `ingestionService.js`** (zero `dedupWorker.js`).
-4. Do NOT claim Mobile cannot upload resumes -> stale docs say web handoff, **actual code (`mobile/app/resumes/index.tsx`) uses `expo-document-picker`**.
+4. Do NOT claim Mobile cannot upload resumes -> **actual code (`mobile/app/resumes/index.tsx`) uses `expo-document-picker`**.
 5. Do NOT claim `analytics_daily` stores user dashboards -> **`analytics_daily` stores global catalog admin rollups**; user analytics run live PostgreSQL CTEs (`analyticsService.js`).
 6. Do NOT claim `pgvector` embeddings are live -> `scoreEmbedding` is a **planned injectable hook**; production runs **TF-IDF + skills**.
-7. Do NOT claim all tests are 532/532 locally without caveat -> locally **`jsdom` is absent from `server/node_modules`**, and DB/Playwright E2E tests skip without `TEST_DATABASE_URL` / Chromium.
+7. Do NOT claim all 381 server tests run without PostgreSQL/Chromium locally -> **353 pass offline** and **28 skip** cleanly without `TEST_DATABASE_URL` / Playwright Chromium (total offline passing = **620 / 648**).
 8. Do NOT claim auto-apply submits autonomously without checks -> it intentionally pauses at **`pending_review`** / **`needs_captcha`**.
 
 ---

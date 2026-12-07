@@ -18,16 +18,8 @@ import JobDetailModal from "../components/JobDetailModal";
 import { ErrorState, LoadingSkeleton, SourceBadge, StatusBadge } from "../components/StateViews";
 import { useAuth } from "../context/AuthContext";
 import toast from "react-hot-toast";
-
-const TRACKED_STATUSES = [
-  "Interested",
-  "Applied",
-  "Interview Scheduled",
-  "Assessment",
-  "Offer Received",
-  "Rejected",
-  "Withdrawn",
-];
+import { formatDate } from "../utils/dates";
+import { TRACKED_STATUSES } from "../utils/constants";
 
 const CHART_COLORS = [
   "#6366f1",
@@ -44,13 +36,6 @@ const csvCell = (value) => {
   const safe = /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
   return `"${safe.replace(/"/g, '""')}"`;
 };
-
-function formatDate(value) {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
 
 function Dashboard() {
   const { user } = useAuth();

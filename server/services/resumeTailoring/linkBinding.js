@@ -7,6 +7,8 @@
 // travel intact through reordering, rewording, and condensation. Nothing here
 // relies on positional assumptions or guesses missing destinations.
 
+const { escapeRegex: escapeRe } = require("../textUtils");
+
 const KNOWN_LABELS = [
   "Live Demo",
   "GitHub",
@@ -60,7 +62,6 @@ function hasWebUrl(text) {
   return false;
 }
 
-const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const compact = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 
 /** Case-insensitive, whitespace-tolerant matches of `label` inside `text`. */

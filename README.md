@@ -12,8 +12,8 @@ It combines job capture, multi-source discovery, de-duplication, explainable mat
 
 | Area | Current implementation |
 |---|---|
-| Backend | Node.js 22, Express 5 REST API |
-| Database | PostgreSQL + Prisma 5 |
+| Backend | Node.js 26 (Express 5 REST API, 21 route modules) |
+| Database | PostgreSQL + Prisma 7 (`@prisma/adapter-pg`) |
 | Async processing | Redis + BullMQ, separate worker process |
 | Web | React 19 + Vite + Tailwind |
 | Mobile | Expo 58 / React Native 0.88 / TypeScript |
@@ -24,8 +24,8 @@ It combines job capture, multi-source discovery, de-duplication, explainable mat
 | Job discovery | Remotive public API + Playwright-based LinkedIn, Indeed, Naukri, Internshala, Wellfound and Unstop adapters |
 | Authentication | bcrypt + short-lived access JWTs + rotating hashed refresh tokens |
 | Authorization | User/admin RBAC with database-backed account-state checks |
-| Database design | 22 Prisma models, 9 SQL migrations, triggers and partial unique indexes |
-| Automated verification | **532 automated tests**: server 311, web 54, extension 92, mobile 75 |
+| Database design | 31 Prisma models, 13 SQL migrations, triggers and partial unique indexes |
+| Automated verification | **648 automated tests**: server 381 (353 offline pass, 28 DB/Chromium-gated), web 84, extension 99, mobile 84 |
 
 ### What this project demonstrates
 
@@ -330,7 +330,7 @@ The latest hardening pass also addressed bootstrap-role case handling, password-
 
 ## Database Design
 
-The repository contains **22 Prisma models and 9 SQL migrations**.
+The repository contains **31 Prisma models and 13 SQL migrations**.
 
 The schema uses:
 
@@ -382,15 +382,15 @@ Production deployment should not use `prisma migrate dev`.
 
 ## Testing & Verification
 
-The documented verification run contains **532 automated tests**:
+The verified test suites total **648 automated tests** across the four applications (plus real-PostgreSQL migration/cascade and Chromium Playwright discovery checks):
 
-| Component | Tests |
-|---|---:|
-| Server | 311 |
-| Web client | 54 |
-| Browser extension | 92 |
-| Mobile | 75 |
-| **Total** | **532** |
+| Component | Tests | Notes |
+|---|---:|---|
+| Server | 381 | 353 pass offline; 8 require `TEST_DATABASE_URL` (PostgreSQL) & 20 require Playwright Chromium |
+| Web client | 84 | 13 Vitest suites (`jsdom`), ESLint + Vite build |
+| Browser extension | 99 | Node test runner + `jsdom` |
+| Mobile | 84 | Node test runner + `tsc --noEmit` + `expo lint` + Android/iOS bundle check |
+| **Total** | **648** | |
 
 Verification covers more than unit-level logic. It includes:
 
@@ -478,7 +478,7 @@ These are extensions of the existing architecture, not claims about functionalit
 
 ### Prerequisites
 
-- Node.js 22+
+- Node.js 24+ (CI and `.nvmrc` use Node 26)
 - PostgreSQL (verified with PostgreSQL 19)
 - Redis for the worker process
 - Playwright Chromium for browser-based discovery/automation

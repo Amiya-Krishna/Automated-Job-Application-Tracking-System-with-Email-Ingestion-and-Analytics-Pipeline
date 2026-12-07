@@ -1,5 +1,5 @@
 const { findSkillMentions } = require("./resumeTailoring/skillTaxonomy");
-const { parseSafeDate } = require("./textUtils");
+const { parseSafeDate, escapeRegex } = require("./textUtils");
 
 // Curated technical, domain, and professional skills beyond core code taxonomy.
 // Ordered longest-first at match time; every entry is matched with strict word boundaries.
@@ -68,16 +68,12 @@ const EXTRA_SKILLS = [
   ["english proficiency", "English Proficiency", ["spoken english", "written english", "effective communication"]],
 ];
 
-function escapeRe(s) {
-  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function buildExtraMatcher() {
   const entries = [];
   for (const [, canonical, aliases] of EXTRA_SKILLS) {
     const terms = [canonical, ...aliases];
     for (const term of terms) {
-      const body = escapeRe(term.trim()).replace(/\s+/g, "\\s+");
+      const body = escapeRegex(term.trim()).replace(/\s+/g, "\\s+");
       const re = new RegExp(`(?<![A-Za-z0-9_+#.])${body}(?![A-Za-z0-9_]|[+#](?![A-Za-z0-9]))`, "i");
       entries.push({ canonical, re, len: term.length });
     }
@@ -697,9 +693,50 @@ function normalizeSkillsList(rawSkills = [], description = "") {
   return classifyJobInformation({ skills: rawSkills, description }).skills;
 }
 
+/**
+ * Map a persisted SQL/Prisma job row (snake_case or camelCase) into
+ * classifyJobInformation while allowing field overrides.
+ */
+function classifyJobRecord(job = {}, overrides = {}) {
+  return classifyJobInformation({
+    title: job.title,
+    company:
+      overrides.company !== undefined
+        ? overrides.company
+        : (job.companies?.name ?? job.company),
+    location: job.location,
+    remoteType: job.remote_type ?? job.workArrangement,
+    salaryText: job.salary_text ?? job.compensation,
+    jobType: job.job_type ?? job.employmentType,
+    experienceLevel: job.experience_level ?? job.experienceLevel,
+    skills: job.skills,
+    description: job.description,
+    structuredDetails: job.structured_details ?? job.structuredDetails,
+    applicationDeadline: job.application_deadline ?? job.applicationDeadline,
+    ...overrides,
+  });
+}
+
+function serializeClassifiedJob(job, overrides = {}) {
+  const classified = classifyJobRecord(job, overrides);
+  return {
+    ...job,
+    skills: classified.skills,
+    workArrangement: classified.workArrangement,
+    compensation: classified.compensation,
+    employmentType: classified.employmentType,
+    applicationDeadline: classified.applicationDeadline,
+    structuredDetails: classified.structuredDetails,
+    visibility: job.visibility || (job.owner_user_id ? "PRIVATE" : "GLOBAL"),
+    createdByRole: job.created_by_role || (job.owner_user_id ? "USER" : "ADMIN"),
+  };
+}
+
 module.exports = {
   classifyToken,
   classifyJobInformation,
+  classifyJobRecord,
+  serializeClassifiedJob,
   normalizeSkillsList,
   extractSkillsFromText,
   extractDeadlineFromText,

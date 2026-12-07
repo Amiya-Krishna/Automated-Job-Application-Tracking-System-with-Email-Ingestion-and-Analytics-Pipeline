@@ -46,7 +46,7 @@ npm run verify:bundle
 npx expo install --check
 ```
 
-The documented verification run contains **75 mobile tests**.
+The verified test suite contains **84 mobile tests** alongside `tsc --noEmit`, `expo lint`, and Android/iOS production bundle checks.
 
 ## Security
 
@@ -58,11 +58,11 @@ The documented verification run contains **75 mobile tests**.
 - Blocked accounts are signed out.
 - Account deletion requires confirmation and the current password.
 - Logging avoids tokens and personal data.
-- There is no mobile admin console.
+- Role-aware User and Admin screens use `GET /api/auth/capabilities` and `Stack.Protected` / `Drawer.Protected` guards while the backend remains authoritative.
 
 ## Known limitations
 
-- Resume file upload is currently handed off to the web app.
+- Native PDF/DOCX resume uploads (`<= 2 MB`), previewing, original downloads, and multi-format exports are implemented in `app/resumes/index.tsx` via `expo-document-picker` and `expo-sharing`.
 - Password-reset deep linking does not open while an active session is present; the user must sign out first.
 - Hosted legal pages are templates and require completion before store submission.
 - Store builds and live push delivery were not exercised in the verification environment.

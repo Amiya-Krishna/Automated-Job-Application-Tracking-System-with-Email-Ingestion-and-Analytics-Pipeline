@@ -1,12 +1,9 @@
 const router = require("express").Router();
 const prisma = require("../lib/prisma");
 const { visibleJobsWhere } = require("../services/visibility");
+const { parsePositiveInt: parseId } = require("../services/textUtils");
 
 const CATEGORIES = ["general", "interest", "recruiter", "prep", "feedback"];
-const parseId = (v) => {
-  const n = Number(v);
-  return Number.isInteger(n) && n > 0 ? n : null;
-};
 
 // GET /api/notes?jobId=&trackedJobId= -> strictly caller's private notes
 router.get("/", async (req, res) => {

@@ -9,217 +9,28 @@ const {
   parseFrom,
 } = require("./emailRelevance");
 
+// ---------- URL Safety & Redirect Resolution ----------
+
 const TRACKING_QUERY_PARAMS = new Set([
   "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
   "trackingid", "refid", "trk", "trkinfo", "lipi", "midtoken", "midsig", "eid", "otptoken",
   "mc_cid", "mc_eid", "fbclid", "gclid", "msclkid", "vero_id", "vero_conv", "ref", "src",
   "s_cid", "cmpid", "gh_src", "__s",
 ]);
-
 const KNOWN_REDIRECT_PARAMS = ["url", "u", "q", "target", "dest", "destination", "redirect", "redirect_url", "next", "r", "link", "to"];
-
 const UTILITY_LINK_RE =
   /\b(unsubscribe|opt[-_ ]?out|manage[-_ ]?(?:alerts|preferences|notifications|subscriptions)|email[-_ ]?preferences|privacy[-_ ]?policy|terms[-_ ]?(?:of[-_ ]?service|and[-_ ]?conditions)|cookie[-_ ]?policy|help[-_ ]?center|support\.google|account\.google|feedback|report[-_ ]?spam|view[-_ ]?in[-_ ]?browser|open\.(?:substack|beehiiv|mail)|tracking\/open|wf\/open|pixel\b)\b/i;
-
 const SOCIAL_PROFILE_SHARE_RE =
   /^https?:\/\/(?:www\.)?(?:facebook\.com|instagram\.com|twitter\.com\/intent|x\.com\/intent|youtube\.com|pinterest\.com|t\.me\/share)/i;
-
 const APPLY_ANCHOR_RE =
   /\b(apply\s*now|apply\s*here|apply\s*on\s*|apply\s*for|view\s*job|view\s*opportunity|view\s*internship|view\s*details|view\s*opening|see\s*job|check\s*it\s*out|open\s*role|register\s*now|learn\s*more|read\s*more)\b/i;
+const REDIRECT_HOST_HINT_RE =
+  /(?:sendgrid\.net|mandrillapp\.com|mailgun\.org|hubspotlinks|hs-analytics|rs6\.net|click\.|links?\.|trk\.|go\.|lnkd\.in|t\.co|bit\.ly|tinyurl\.com|url\d+\.|email\.)/i;
+const ANCHOR_TAG_PATTERN = "<a\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))[^>]*>([\\s\\S]*?)<\\/a>";
+const LINE_ROLE_SPLIT_RE = /^(.{3,90}?)\s+(?:at|@|\||-|–|—)\s+([A-Z][A-Za-z0-9 &.,'-]{1,70}?)(?:\s*\(([^)]{2,60})\))?(?:\s*\||$)/;
+const ROLE_WORD_RE = /\b(intern(?:ship)?|engineer|developer|architect|analyst|scientist|designer|manager|associate|trainee|lead|specialist|consultant|fellow(?:ship)?|sde|gtm|devops|qa|recruiter|coordinator|executive|writer|marketer)\b/i;
 
-function decodeHtmlEntities(str = "") {
-  return String(str)
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
-      const code = parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&#(\d+);/g, (_, num) => {
-      const code = Number(num);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
-    });
-}
-
-function decodeBase64Url(data) {
-  if (!data) return "";
-  try {
-    const normalized = String(data).replace(/-/g, "+").replace(/_/g, "/");
-    return Buffer.from(normalized, "base64").toString("utf8");
-  } catch {
-    return "";
-  }
-}
-
-function decodeQuotedPrintable(input = "") {
-  const s = String(input).replace(/=\r?\n/g, "");
-  try {
-    return s.replace(/=([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  } catch {
-    return s;
-  }
-}
-
-function stripUnsafeHtml(html = "") {
-  return String(html)
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(script|style|noscript|iframe|object|embed|svg)\b[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<img[^>]*\b(?:width\s*=\s*["']?1["']?|height\s*=\s*["']?1["']?)[^>]*>/gi, " ");
-}
-
-function extractAnchorsFromHtml(html = "") {
-  const cleaned = stripUnsafeHtml(html);
-  const anchors = [];
-  const re = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
-  while ((m = re.exec(cleaned)) !== null) {
-    const rawHref = decodeHtmlEntities(m[1] || m[2] || m[3] || "").trim();
-    const innerText = decodeHtmlEntities(String(m[4] || "").replace(/<[^>]+>/g, " "))
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!rawHref) continue;
-    anchors.push({ href: rawHref, text: innerText, index: m.index });
-  }
-  return anchors;
-}
-
-function htmlToStructuredText(html = "") {
-  let s = stripUnsafeHtml(html);
-  // Inline anchors become "Anchor Text (href)" if the href is an HTTP(S) job-like URL and anchor is short/CTA
-  s = s.replace(
-    /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi,
-    (_, q1, q2, q3, body) => {
-      const href = decodeHtmlEntities(q1 || q2 || q3 || "").trim();
-      const label = decodeHtmlEntities(String(body || "").replace(/<[^>]+>/g, " "))
-        .replace(/\s+/g, " ")
-        .trim();
-      if (/^https?:\/\//i.test(href) && !UTILITY_LINK_RE.test(`${href} ${label}`)) {
-        return label ? `${label} [[URL:${href}]]` : `[[URL:${href}]]`;
-      }
-      return label || " ";
-    },
-  );
-  s = s
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/t[dh]>/gi, " | ")
-    .replace(/<\/tr>/gi, "\n")
-    .replace(/<li\b[^>]*>/gi, "\n- ")
-    .replace(/<\/(?:p|div|li|h[1-6]|section|article|table|blockquote)>/gi, "\n")
-    .replace(/<(?:p|div|h[1-6]|section|article|blockquote)\b[^>]*>/gi, "\n")
-    .replace(/<[^>]+>/g, " ");
-  return decodeHtmlEntities(s)
-    .replace(/\r\n?/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n[ \t]+/g, "\n")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-/**
- * Recursively walk a Gmail payload (including multipart & forwarded message/rfc822 parts)
- * to recover plain text, HTML, structured lines, links, and forwarded headers.
- */
-function extractMimeContent(message = {}) {
-  const payload = message.payload || {};
-  const textParts = [];
-  const htmlParts = [];
-  const forwardedHeaders = [];
-
-  const headerMap = {};
-  for (const h of payload.headers || []) {
-    if (h?.name) headerMap[String(h.name).toLowerCase()] = h.value || "";
-  }
-
-  const walk = (part, depth = 0) => {
-    if (!part || depth > 12) return;
-    const mime = String(part.mimeType || "").toLowerCase();
-    const partHeaders = {};
-    for (const h of part.headers || []) {
-      if (h?.name) partHeaders[String(h.name).toLowerCase()] = h.value || "";
-    }
-    const cte = String(partHeaders["content-transfer-encoding"] || "").toLowerCase();
-
-    if (part.body && part.body.data) {
-      let decoded = decodeBase64Url(part.body.data);
-      if (cte.includes("quoted-printable")) {
-        decoded = decodeQuotedPrintable(decoded);
-      }
-      if (mime === "text/html") {
-        htmlParts.push(decoded);
-      } else if (mime.startsWith("text/") || (!mime && !part.parts)) {
-        textParts.push(decoded);
-      }
-    }
-
-    if (mime === "message/rfc822" && part.headers) {
-      forwardedHeaders.push(partHeaders);
-    }
-
-    if (Array.isArray(part.parts)) {
-      for (const child of part.parts) walk(child, depth + 1);
-    }
-  };
-
-  walk(payload, 0);
-
-  const htmlBody = htmlParts.join("\n").trim();
-  const rawPlain = textParts.join("\n").trim();
-  const htmlAsText = htmlBody ? htmlToStructuredText(htmlBody) : "";
-
-  // Extract inline forwarded envelope inside plain text/html (Gmail Fwd format)
-  const effectiveSource = htmlAsText || rawPlain || String(message.textBody || message.snippet || "");
-  let forwardedFrom = forwardedHeaders[0]?.from || "";
-  let forwardedSubject = forwardedHeaders[0]?.subject || "";
-  const fwdMatch = effectiveSource.match(
-    /(?:----------\s*Forwarded message\s*---------|Begin forwarded message:)[\s\S]{0,600}/i,
-  );
-  if (fwdMatch) {
-    const fFrom = fwdMatch[0].match(/(?:^|\n)From:\s*(.+)/i);
-    const fSubj = fwdMatch[0].match(/(?:^|\n)Subject:\s*(.+)/i);
-    if (fFrom && !forwardedFrom) forwardedFrom = fFrom[1].trim();
-    if (fSubj && !forwardedSubject) forwardedSubject = fSubj[1].trim();
-  }
-
-  // Prefer structured HTML text when richer (contains hyperlinks/rows); otherwise plain text.
-  const combinedText = htmlAsText && htmlAsText.length >= rawPlain.length * 0.7 ? htmlAsText : rawPlain || htmlAsText;
-
-  // Collect anchors from HTML first, then bare URLs from plain text
-  const anchors = htmlBody ? extractAnchorsFromHtml(htmlBody) : [];
-  const bareUrls = [];
-  const urlRe = /https?:\/\/[^\s<>"')\]]+/gi;
-  for (const src of [rawPlain, combinedText, String(message.snippet || "")]) {
-    let um;
-    urlRe.lastIndex = 0;
-    while ((um = urlRe.exec(src)) !== null) {
-      const cleaned = um[0].replace(/[.,;:!?)\]]+$/, "");
-      bareUrls.push({ href: cleaned, text: "", index: um.index });
-    }
-  }
-
-  return {
-    headers: headerMap,
-    subject: headerMap.subject || message.subject || "",
-    from: headerMap.from || message.from || "",
-    date: headerMap.date || message.date || "",
-    forwardedFrom,
-    forwardedSubject,
-    htmlBody,
-    plainBody: rawPlain,
-    structuredText: combinedText.replace(/\[\[URL:[^\]]+\]\]/g, "").replace(/[ \t]{2,}/g, " ").trim(),
-    annotatedText: combinedText,
-    anchors,
-    bareUrls,
-  };
-}
-
-/**
- * Checks whether a hostname is private/loopback/link-local/metadata to prevent SSRF.
- */
+/** Checks whether a hostname is private/loopback/link-local/metadata to prevent SSRF. */
 function isUnsafeHost(hostname = "") {
   const h = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (!h) return true;
@@ -321,9 +132,6 @@ function unwrapTrackingUrlSync(rawUrl, depth = 0) {
   return isSafeHttpUrl(canonical) ? canonical : null;
 }
 
-const REDIRECT_HOST_HINT_RE =
-  /(?:sendgrid\.net|mandrillapp\.com|mailgun\.org|hubspotlinks|hs-analytics|rs6\.net|click\.|links?\.|trk\.|go\.|lnkd\.in|t\.co|bit\.ly|tinyurl\.com|url\d+\.|email\.)/i;
-
 /**
  * Safely resolve tracking redirects up to `maxHops` when network resolution is enabled
  * and no synchronous target could be extracted from query params.
@@ -390,6 +198,185 @@ async function resolveFinalJobUrl(rawUrl, options = {}) {
   };
 }
 
+// ---------- MIME & HTML Parsing ----------
+
+function decodeHtmlEntities(str = "") {
+  return String(str)
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = Number(num);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    });
+}
+
+function decodeBase64Url(data) {
+  if (!data) return "";
+  try {
+    return Buffer.from(String(data).replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+function decodeQuotedPrintable(input = "") {
+  const s = String(input).replace(/=\r?\n/g, "");
+  try {
+    return s.replace(/=([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  } catch {
+    return s;
+  }
+}
+
+function stripUnsafeHtml(html = "") {
+  return String(html)
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|iframe|object|embed|svg)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<img[^>]*\b(?:width\s*=\s*["']?1["']?|height\s*=\s*["']?1["']?)[^>]*>/gi, " ");
+}
+
+function parseAnchorMatch(q1, q2, q3, body) {
+  return {
+    href: decodeHtmlEntities(q1 || q2 || q3 || "").trim(),
+    text: decodeHtmlEntities(String(body || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim(),
+  };
+}
+
+function htmlToStructuredText(html = "") {
+  let s = stripUnsafeHtml(html);
+  // Inline anchors preserve destination URLs so digest rows can pair links with roles.
+  s = s.replace(new RegExp(ANCHOR_TAG_PATTERN, "gi"), (_, q1, q2, q3, body) => {
+    const { href, text: label } = parseAnchorMatch(q1, q2, q3, body);
+    if (/^https?:\/\//i.test(href) && !UTILITY_LINK_RE.test(`${href} ${label}`)) {
+      return label ? `${label} [[URL:${href}]]` : `[[URL:${href}]]`;
+    }
+    return label || " ";
+  });
+  s = s
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/t[dh]>/gi, " | ")
+    .replace(/<\/tr>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n- ")
+    .replace(/<\/(?:p|div|li|h[1-6]|section|article|table|blockquote)>/gi, "\n")
+    .replace(/<(?:p|div|h[1-6]|section|article|blockquote)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ");
+  return decodeHtmlEntities(s)
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * Recursively walk a Gmail payload (including multipart & forwarded message/rfc822 parts)
+ * to recover plain text, HTML, structured lines, links, and forwarded headers.
+ */
+function extractMimeContent(message = {}) {
+  const payload = message.payload || {};
+  const textParts = [];
+  const htmlParts = [];
+  const forwardedHeaders = [];
+  const toHeaderMap = (headers) => {
+    const map = {};
+    for (const h of headers || []) {
+      if (h?.name) map[String(h.name).toLowerCase()] = h.value || "";
+    }
+    return map;
+  };
+  const headerMap = toHeaderMap(payload.headers);
+
+  const walk = (part, depth = 0) => {
+    if (!part || depth > 12) return;
+    const mime = String(part.mimeType || "").toLowerCase();
+    const partHeaders = toHeaderMap(part.headers);
+    const cte = String(partHeaders["content-transfer-encoding"] || "").toLowerCase();
+
+    if (part.body?.data) {
+      let decoded = decodeBase64Url(part.body.data);
+      if (cte.includes("quoted-printable")) decoded = decodeQuotedPrintable(decoded);
+      if (mime === "text/html") htmlParts.push(decoded);
+      else if (mime.startsWith("text/") || (!mime && !part.parts)) textParts.push(decoded);
+    }
+
+    if (mime === "message/rfc822" && part.headers) forwardedHeaders.push(partHeaders);
+    if (Array.isArray(part.parts)) {
+      for (const child of part.parts) walk(child, depth + 1);
+    }
+  };
+
+  walk(payload, 0);
+
+  const htmlBody = htmlParts.join("\n").trim();
+  const rawPlain = textParts.join("\n").trim();
+  const htmlAsText = htmlBody ? htmlToStructuredText(htmlBody) : "";
+
+  // Extract inline forwarded envelope inside plain text/html (Gmail Fwd format)
+  const effectiveSource = htmlAsText || rawPlain || String(message.textBody || message.snippet || "");
+  let forwardedFrom = forwardedHeaders[0]?.from || "";
+  let forwardedSubject = forwardedHeaders[0]?.subject || "";
+  const fwdMatch = effectiveSource.match(
+    /(?:----------\s*Forwarded message\s*---------|Begin forwarded message:)[\s\S]{0,600}/i,
+  );
+  if (fwdMatch) {
+    const fFrom = fwdMatch[0].match(/(?:^|\n)From:\s*(.+)/i);
+    const fSubj = fwdMatch[0].match(/(?:^|\n)Subject:\s*(.+)/i);
+    if (fFrom && !forwardedFrom) forwardedFrom = fFrom[1].trim();
+    if (fSubj && !forwardedSubject) forwardedSubject = fSubj[1].trim();
+  }
+
+  // Prefer structured HTML text when richer (contains hyperlinks/rows); otherwise plain text.
+  const combinedText = htmlAsText && htmlAsText.length >= rawPlain.length * 0.7 ? htmlAsText : rawPlain || htmlAsText;
+
+  // Collect anchors from HTML first, then bare URLs from plain text
+  const anchors = [];
+  if (htmlBody) {
+    const cleanedHtml = stripUnsafeHtml(htmlBody);
+    const anchorRe = new RegExp(ANCHOR_TAG_PATTERN, "gi");
+    let m;
+    while ((m = anchorRe.exec(cleanedHtml)) !== null) {
+      const parsed = parseAnchorMatch(m[1], m[2], m[3], m[4]);
+      if (parsed.href) anchors.push({ ...parsed, index: m.index });
+    }
+  }
+
+  const bareUrls = [];
+  const urlRe = /https?:\/\/[^\s<>"')\]]+/gi;
+  for (const src of [rawPlain, combinedText, String(message.snippet || "")]) {
+    let um;
+    urlRe.lastIndex = 0;
+    while ((um = urlRe.exec(src)) !== null) {
+      bareUrls.push({ href: um[0].replace(/[.,;:!?)\]]+$/, ""), text: "", index: um.index });
+    }
+  }
+
+  return {
+    headers: headerMap,
+    subject: headerMap.subject || message.subject || "",
+    from: headerMap.from || message.from || "",
+    date: headerMap.date || message.date || "",
+    forwardedFrom,
+    forwardedSubject,
+    htmlBody,
+    plainBody: rawPlain,
+    structuredText: combinedText.replace(/\[\[URL:[^\]]+\]\]/g, "").replace(/[ \t]{2,}/g, " ").trim(),
+    annotatedText: combinedText,
+    anchors,
+    bareUrls,
+  };
+}
+
+// ---------- Opportunity Extraction ----------
+
 function cleanLineTitle(raw) {
   return String(raw || "")
     .replace(/\[\[URL:[^\]]+\]\]/g, "")
@@ -422,15 +409,11 @@ function pickBestLink(links, title = "", company = "") {
   return scored[0]?.l?.href || null;
 }
 
-const LINE_ROLE_SPLIT_RE = /^(.{3,90}?)\s+(?:at|@|\||-|–|—)\s+([A-Z][A-Za-z0-9 &.,'-]{1,70}?)(?:\s*\(([^)]{2,60})\))?(?:\s*\||$)/;
-const ROLE_WORD_RE = /\b(intern(?:ship)?|engineer|developer|architect|analyst|scientist|designer|manager|associate|trainee|lead|specialist|consultant|fellow(?:ship)?|sde|gtm|devops|qa|recruiter|coordinator|executive|writer|marketer)\b/i;
-
 function extractMultiOpportunityBlocks(annotatedText, anchors, messageContext) {
   const lines = String(annotatedText || "")
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
-
   const items = [];
   const seenKey = new Set();
 
@@ -449,15 +432,21 @@ function extractMultiOpportunityBlocks(annotatedText, anchors, messageContext) {
     const out = [cleanLineTitle(lines[startIdx])];
     const urls = [...extractInlineUrls(lines[startIdx])];
     for (let j = startIdx + 1; j < Math.min(lines.length, startIdx + 9); j += 1) {
-      const rawCand = lines[j];
-      const candidate = cleanLineTitle(rawCand);
+      const candidate = cleanLineTitle(lines[j]);
       if (!candidate) continue;
       if (UTILITY_LINK_RE.test(candidate)) break;
       if (j > startIdx + 1 && LINE_ROLE_SPLIT_RE.test(candidate)) break;
       out.push(candidate);
-      urls.push(...extractInlineUrls(rawCand));
+      urls.push(...extractInlineUrls(lines[j]));
     }
     return { blockText: out.filter(Boolean).join("\n"), blockUrls: urls };
+  };
+
+  const pushItem = (title, company, blockText, rawUrl, locationHint, context) => {
+    const sig = `${title.toLowerCase()}|${company.toLowerCase()}`;
+    if (seenKey.has(sig)) return;
+    seenKey.add(sig);
+    items.push({ title, company, blockText, rawUrl, locationHint: locationHint || null, context });
   };
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -471,29 +460,22 @@ function extractMultiOpportunityBlocks(annotatedText, anchors, messageContext) {
     // Skip forwarded email envelope lines so "Subject: ..." doesn't double-extract the same role
     if (/^(?:from|subject|to|cc|bcc|date|sent|reply-to|forwarded\s+message)\s*:/i.test(rawCurrent)) continue;
     const cleanCurrent = rawCurrent.replace(/^(?:role|position|opening|opportunity|title|internship|job)\s*:\s*/i, "").trim();
-    if (!cleanCurrent) continue;
-    if (UTILITY_LINK_RE.test(cleanCurrent)) continue;
+    if (!cleanCurrent || UTILITY_LINK_RE.test(cleanCurrent)) continue;
 
     // Pattern A: Single or table line "Backend Engineer Intern at Razorpay | Remote | ₹25,000/month"
     const mSplit = cleanCurrent.match(LINE_ROLE_SPLIT_RE);
     if (mSplit && ROLE_WORD_RE.test(mSplit[1])) {
       const title = cleanLineTitle(mSplit[1]);
       const company = cleanLineTitle(mSplit[2]);
-      const extraCtx = `${cleanCurrent} ${nextLine} ${nextNextLine}`;
       const blkSlice = sliceBlock(i);
-      const bestUrl = pickBestLink(blkSlice.blockUrls, title, company) || null;
-      const sig = `${title.toLowerCase()}|${company.toLowerCase()}`;
-      if (!seenKey.has(sig)) {
-        seenKey.add(sig);
-        items.push({
-          title,
-          company,
-          blockText: blkSlice.blockText,
-          rawUrl: bestUrl,
-          locationHint: mSplit[3] || null,
-          context: extraCtx,
-        });
-      }
+      pushItem(
+        title,
+        company,
+        blkSlice.blockText,
+        pickBestLink(blkSlice.blockUrls, title, company) || null,
+        mSplit[3],
+        `${cleanCurrent} ${nextLine} ${nextNextLine}`,
+      );
       continue;
     }
 
@@ -514,20 +496,16 @@ function extractMultiOpportunityBlocks(annotatedText, anchors, messageContext) {
       if (compLocMatch && !ROLE_WORD_RE.test(compLocMatch[1]) && !UTILITY_LINK_RE.test(compLocMatch[1])) {
         const title = cleanCurrent;
         const company = compLocMatch[1].trim();
-        const locationHint = compLocMatch[2] ? compLocMatch[2].trim() : null;
-        const sig = `${title.toLowerCase()}|${company.toLowerCase()}`;
-        const blkSlice = sliceBlock(i);
-        const bestUrl = pickBestLink(blkSlice.blockUrls, title, company);
-        if (!seenKey.has(sig) && title.toLowerCase() !== company.toLowerCase()) {
-          seenKey.add(sig);
-          items.push({
+        if (title.toLowerCase() !== company.toLowerCase()) {
+          const blkSlice = sliceBlock(i);
+          pushItem(
             title,
             company,
-            blockText: blkSlice.blockText,
-            rawUrl: bestUrl,
-            locationHint,
-            context: `${title} ${nextClean} ${nextNextLine}`,
-          });
+            blkSlice.blockText,
+            pickBestLink(blkSlice.blockUrls, title, company),
+            compLocMatch[2]?.trim(),
+            `${title} ${nextClean} ${nextNextLine}`,
+          );
         }
         continue;
       }
@@ -541,42 +519,24 @@ function extractMultiOpportunityBlocks(annotatedText, anchors, messageContext) {
       if (prevSplit && ROLE_WORD_RE.test(prevSplit[1])) {
         const title = cleanLineTitle(prevSplit[1]);
         const company = cleanLineTitle(prevSplit[2]);
-        const sig = `${title.toLowerCase()}|${company.toLowerCase()}`;
-        if (!seenKey.has(sig)) {
-          seenKey.add(sig);
-          items.push({
-            title,
-            company,
-            blockText: `${prevClean}\n${cleanCurrent}`,
-            rawUrl: pickBestLink(lineUrls, title, company),
-            locationHint: prevSplit[3] || null,
-            context: `${prevClean} ${cleanCurrent}`,
-          });
-        }
+        pushItem(title, company, `${prevClean}\n${cleanCurrent}`, pickBestLink(lineUrls, title, company), prevSplit[3], `${prevClean} ${cleanCurrent}`);
       }
     }
   }
 
   // Fallback for HTML anchors paired with table/digest lines if above missed clean <a href> role titles
-  if (items.length === 0 && anchors.length > 0 && messageContext.classification?.category === EMAIL_CATEGORIES.JOB_DIGEST_OR_RECOMMENDATION) {
+  if (
+    items.length === 0 &&
+    anchors.length > 0 &&
+    messageContext.classification?.category === EMAIL_CATEGORIES.JOB_DIGEST_OR_RECOMMENDATION
+  ) {
     for (const a of anchors) {
       if (isNonJobUtilityLink(a.href, a.text)) continue;
       if (a.text.length >= 4 && a.text.length <= 90 && ROLE_WORD_RE.test(a.text) && !APPLY_ANCHOR_RE.test(a.text)) {
         const atMatch = a.text.match(LINE_ROLE_SPLIT_RE);
         const title = atMatch ? cleanLineTitle(atMatch[1]) : cleanLineTitle(a.text);
         const company = atMatch ? cleanLineTitle(atMatch[2]) : messageContext.company || "";
-        if (!title || !company) continue;
-        const sig = `${title.toLowerCase()}|${company.toLowerCase()}`;
-        if (seenKey.has(sig)) continue;
-        seenKey.add(sig);
-        items.push({
-          title,
-          company,
-          blockText: a.text,
-          rawUrl: a.href,
-          locationHint: atMatch?.[3] || null,
-          context: a.text,
-        });
+        if (title && company) pushItem(title, company, a.text, a.href, atMatch?.[3], a.text);
       }
     }
   }
@@ -610,8 +570,7 @@ function extractLocationHint(text = "") {
   const m = String(text).match(
     /(?:location|based in|city)\s*[:\-–]\s*([^\n|•]{2,60})|\((Bengaluru|Bangalore|Hyderabad|Mumbai|Delhi|NCR|Pune|Chennai|Noida|Gurgaon|Gurugram|Remote|Hybrid|Work\s*from\s*home|San Francisco|New York|London|Austin|Seattle)[^)]*\)/i,
   );
-  if (!m) return null;
-  return (m[1] || m[2] || "").replace(/[.,;]+$/, "").trim() || null;
+  return m ? (m[1] || m[2] || "").replace(/[.,;]+$/, "").trim() || null : null;
 }
 
 /**
@@ -686,15 +645,13 @@ async function extractFromGmailMessage(message, classification, options = {}) {
       classification.company ||
       extractCompany({ subject: effectiveSubject, snippet: message.snippet, bodyText, from: effectiveFrom }) ||
       "";
-    const bestSingleUrl = pickBestLink(allLinks, singleTitle, singleCompany);
-
     if (singleTitle && singleCompany) {
       rawBlocks = [
         {
           title: singleTitle.slice(0, 255),
           company: singleCompany.slice(0, 255),
           blockText: bodyText.slice(0, 8000),
-          rawUrl: bestSingleUrl,
+          rawUrl: pickBestLink(allLinks, singleTitle, singleCompany),
           locationHint: extractLocationHint(bodyText),
           context: `${effectiveSubject}\n${bodyText.slice(0, 1500)}`,
         },
@@ -708,8 +665,7 @@ async function extractFromGmailMessage(message, classification, options = {}) {
   for (const blk of rawBlocks.slice(0, 20)) {
     const title = String(blk.title || "").trim().slice(0, 255);
     const company = String(blk.company || "").trim().slice(0, 255);
-    if (!title || !company) continue;
-    if (/^(?:untitled|n\/a|none|unknown|null)$/i.test(title)) continue;
+    if (!title || !company || /^(?:untitled|n\/a|none|unknown|null)$/i.test(title)) continue;
 
     const resolved = blk.rawUrl
       ? await resolveFinalJobUrl(blk.rawUrl, { resolveRedirects, fetchImpl })
@@ -737,6 +693,7 @@ async function extractFromGmailMessage(message, classification, options = {}) {
     seenFingerprints.add(fingerprint);
 
     const sourceName = inferSourceLabel(effectiveFrom, resolved.applyUrl || resolved.originalUrl);
+    const senderEmail = classification.senderEmail || parseFrom(effectiveFrom).email;
 
     opportunities.push({
       fingerprint,
@@ -755,21 +712,19 @@ async function extractFromGmailMessage(message, classification, options = {}) {
       applyUrl: resolved.applyUrl,
       applyUrlStatus: resolved.applyUrlStatus,
       sourceName,
-      senderEmail: classification.senderEmail || parseFrom(effectiveFrom).email,
+      senderEmail,
       emailSubject: String(effectiveSubject || "").slice(0, 500),
       receivedAt: validReceivedAt,
       confidence: classification.confidence,
       structuredDetails: classified.structuredDetails,
-      provenance: [
-        {
-          sourceType: "EMAIL",
-          sourceName,
-          gmailMessageId: message.id,
-          senderEmail: classification.senderEmail || parseFrom(effectiveFrom).email,
-          receivedAt: validReceivedAt,
-          originalUrl: resolved.originalUrl,
-        },
-      ],
+      provenance: [{
+        sourceType: "EMAIL",
+        sourceName,
+        gmailMessageId: message.id,
+        senderEmail,
+        receivedAt: validReceivedAt,
+        originalUrl: resolved.originalUrl,
+      }],
     });
   }
 

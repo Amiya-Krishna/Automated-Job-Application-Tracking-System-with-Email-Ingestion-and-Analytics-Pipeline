@@ -165,4 +165,23 @@ function parseSafeDate(value) {
   return yr >= 1970 && yr <= 2100 ? parsed : null;
 }
 
-module.exports = { normalize, tokenize, contentHash, titleSimilarity, stripHtml, parseSafeDate, STOPWORDS };
+/**
+ * Escape all regex metacharacters (including forward slash) in a literal string
+ * so it can be embedded safely into `new RegExp(...)`.
+ */
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+}
+
+function parsePositiveInt(value) {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value !== "string" && typeof value !== "bigint") return null;
+  const str = String(value).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const n = Number(str);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+module.exports = { normalize, tokenize, contentHash, titleSimilarity, stripHtml, parseSafeDate, escapeRegex, parsePositiveInt, STOPWORDS };

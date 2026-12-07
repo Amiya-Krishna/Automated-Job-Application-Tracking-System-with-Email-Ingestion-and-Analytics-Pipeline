@@ -12,6 +12,18 @@ router.get("/summary", async (req, res) => {
     const userId = req.user.id;
     const now = new Date();
     const visWhere = visibleJobsWhere(userId, "user");
+    const countUserJobs = (sourceType) =>
+      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, deleted_at: null, source_type: sourceType, status: { not: "duplicate" } } }), 0);
+    const reminderQuery = (dueFilter) =>
+      safeCall(() => prisma.jobReminder.findMany({
+        where: { userId, completedAt: null, dueAt: dueFilter },
+        include: {
+          job: { select: { id: true, title: true, companies: { select: { name: true } } } },
+          trackedJob: { select: { id: true, role: true, company: true } },
+        },
+        orderBy: { dueAt: "asc" },
+        take: 6,
+      }), []);
 
     const profile = await safeCall(
       () => prisma.user_profile.findUnique({ where: { user_id: userId }, select: { id: true } }),
@@ -54,9 +66,9 @@ router.get("/summary", async (req, res) => {
         where: { userId, deletedAt: null },
         orderBy: { applicationDate: "desc" },
       }), []),
-      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, deleted_at: null, source_type: "MANUAL", status: { not: "duplicate" } } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, deleted_at: null, source_type: "EMAIL", status: { not: "duplicate" } } }), 0),
-      safeCall(() => prisma.jobs.count({ where: { owner_user_id: userId, deleted_at: null, source_type: "BROWSER_EXTENSION", status: { not: "duplicate" } } }), 0),
+      countUserJobs("MANUAL"),
+      countUserJobs("EMAIL"),
+      countUserJobs("BROWSER_EXTENSION"),
       safeCall(() => prisma.jobs.findMany({
         where: { AND: [visWhere, { status: { not: "duplicate" } }] },
         include: {
@@ -67,24 +79,8 @@ router.get("/summary", async (req, res) => {
         orderBy: { scraped_at: "desc" },
         take: 6,
       }), []),
-      safeCall(() => prisma.jobReminder.findMany({
-        where: { userId, completedAt: null, dueAt: { gte: now } },
-        include: {
-          job: { select: { id: true, title: true, companies: { select: { name: true } } } },
-          trackedJob: { select: { id: true, role: true, company: true } },
-        },
-        orderBy: { dueAt: "asc" },
-        take: 6,
-      }), []),
-      safeCall(() => prisma.jobReminder.findMany({
-        where: { userId, completedAt: null, dueAt: { lt: now } },
-        include: {
-          job: { select: { id: true, title: true, companies: { select: { name: true } } } },
-          trackedJob: { select: { id: true, role: true, company: true } },
-        },
-        orderBy: { dueAt: "asc" },
-        take: 6,
-      }), []),
+      reminderQuery({ gte: now }),
+      reminderQuery({ lt: now }),
       safeCall(() => prisma.applicationHistory.findMany({
         where: { userId },
         include: { trackedJob: { select: { id: true, role: true, company: true } } },

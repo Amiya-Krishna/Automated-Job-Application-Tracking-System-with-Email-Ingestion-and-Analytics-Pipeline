@@ -1,10 +1,6 @@
 const router = require("express").Router();
 const prisma = require("../lib/prisma");
-
-const parseId = (v) => {
-  const n = Number(v);
-  return Number.isInteger(n) && n > 0 ? n : null;
-};
+const { parsePositiveInt: parseId } = require("../services/textUtils");
 
 // GET /api/filters -> caller's saved search filter presets
 router.get("/", async (req, res) => {

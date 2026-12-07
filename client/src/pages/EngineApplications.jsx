@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import api from "../api";
 import AppShell from "../components/AppShell";
 import toast from "react-hot-toast";
+import { formatDateTime } from "../utils/dates";
 
 const STATUS_STYLES = {
   pending: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
@@ -13,18 +14,6 @@ const STATUS_STYLES = {
 };
 
 const STATUS_FILTERS = ["", "pending", "applied", "interview", "offer", "rejected"];
-
-function formatDateTime(value) {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 function EngineApplications() {
   const [applications, setApplications] = useState([]);
@@ -165,7 +154,7 @@ function EngineApplications() {
                     </span>
                     {app.applied_at && (
                       <span className="text-xs text-slate-400 dark:text-slate-500">
-                        Applied {formatDateTime(app.applied_at)}
+                        Applied {formatDateTime(app.applied_at, { twoDigitHour: true })}
                       </span>
                     )}
                     {app.failure_reason && (

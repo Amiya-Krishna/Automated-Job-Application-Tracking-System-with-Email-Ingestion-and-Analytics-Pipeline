@@ -14,18 +14,10 @@ import { useAuth } from '@/hooks/use-auth';
 import { useApplications } from '@/hooks/use-applications';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useTheme } from '@/hooks/use-theme';
+import { DEFAULT_TRACKED_STATUSES } from '@/types/capabilities';
 import type { AppliedJob } from '@/types/applications';
 
-const STATUS_FILTERS = [
-  'All',
-  'Interested',
-  'Applied',
-  'Interview Scheduled',
-  'Assessment',
-  'Offer Received',
-  'Rejected',
-  'Withdrawn',
-] as const;
+const STATUS_FILTERS = ['All', ...DEFAULT_TRACKED_STATUSES] as const;
 type StatusFilter = (typeof STATUS_FILTERS)[number];
 
 const SORT_OPTIONS = [
@@ -139,7 +131,7 @@ function ApplicationsScreenContent() {
             <Pressable
               accessibilityRole="button"
               onPress={cycleSort}
-              style={[styles.sortChip, { borderColor: theme.border }]}>
+              style={[styles.filterChip, { borderColor: theme.border }]}>
               <ThemedText type="small">
                 Sort: {SORT_OPTIONS.find((option) => option.value === sort)?.label}
               </ThemedText>
@@ -242,14 +234,6 @@ const styles = StyleSheet.create({
   },
   filterChipActiveText: {
     color: '#ffffff',
-  },
-  sortChip: {
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.one,
-    minHeight: 36,
-    justifyContent: 'center',
   },
   listContent: {
     flexGrow: 1,

@@ -3,17 +3,8 @@ import { useNavigate, useParams } from "react-router-dom";
 import api from "../api";
 import AppShell from "../components/AppShell";
 import { parseJobEmail } from "../utils/emailParser";
+import { TRACKED_STATUSES as STATUS_OPTIONS } from "../utils/constants";
 import toast from "react-hot-toast";
-
-const STATUS_OPTIONS = [
-  "Interested",
-  "Applied",
-  "Interview Scheduled",
-  "Assessment",
-  "Offer Received",
-  "Rejected",
-  "Withdrawn",
-];
 
 function mapParsedStatus(status) {
   if (status === "Interview") return "Interview Scheduled";

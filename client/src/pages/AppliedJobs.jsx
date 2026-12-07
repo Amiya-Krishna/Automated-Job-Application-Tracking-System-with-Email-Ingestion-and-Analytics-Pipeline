@@ -4,17 +4,9 @@ import api from "../api";
 import AppShell from "../components/AppShell";
 import { EmptyState, ErrorState, LoadingSkeleton, SourceBadge, StatusBadge } from "../components/StateViews";
 import { safeWebUrl } from "../utils/links";
+import { formatDate } from "../utils/dates";
+import { TRACKED_STATUSES as APPLICATION_STATUSES } from "../utils/constants";
 import toast from "react-hot-toast";
-
-const APPLICATION_STATUSES = [
-  "Interested",
-  "Applied",
-  "Interview Scheduled",
-  "Assessment",
-  "Offer Received",
-  "Rejected",
-  "Withdrawn",
-];
 
 const ALL_STATUS_OPTIONS = [
   ...APPLICATION_STATUSES,
@@ -29,13 +21,6 @@ const NOTE_CATEGORIES = [
   { value: "prep", label: "Prep notes" },
   { value: "feedback", label: "Interview feedback" },
 ];
-
-function formatDate(value) {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
 
 function normalizeDateInput(value) {
   if (!value) return "";

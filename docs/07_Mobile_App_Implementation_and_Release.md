@@ -1,6 +1,6 @@
 # 07 — Mobile App (Expo / React Native)
 
-Stack: Expo SDK 57, React Native 0.86, Expo Router, TypeScript (strict), TanStack Query, React Hook Form + Zod, Axios. No WebViews. 79 tests passing; `tsc --noEmit`, `expo lint`, and Android/iOS production bundle checks clean.
+Stack: Expo SDK 58, React Native 0.88, React 19, Expo Router, TypeScript (`~6.0`), TanStack Query, React Hook Form + Zod, Axios. No WebViews. 84 tests passing; `tsc --noEmit`, `expo lint`, and Android/iOS production bundle checks (`verify:bundle`) clean.
 
 The app is a native client of the same REST API as the web app; it has no backend or business logic of its own.
 

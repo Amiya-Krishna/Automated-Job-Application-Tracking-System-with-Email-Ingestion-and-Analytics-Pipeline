@@ -7,9 +7,9 @@
 | | |
 |---|---|
 | **Role** | Individual project: backend, database, web, mobile, extension, tests and documentation by one developer (Amiya Krishna Chaurasiya, B.Tech CSE). AI coding assistants were used during development; the author owns the design decisions and the verification. |
-| **Stack** | Node.js 22, Express 5, PostgreSQL + Prisma 5, Redis + BullMQ, Playwright · React 19 + Vite + Tailwind · Expo 57 / React Native 0.86 + TypeScript · Chrome Manifest V3 |
-| **Size** | Four codebases, roughly 50k lines of JS/TS including tests; 22 database models; 9 SQL migrations |
-| **Tests** | **532 automated tests**: server 311, web 54, extension 92, mobile 75 (server count includes tests that run against a real PostgreSQL) |
+| **Stack** | Node.js 26, Express 5, PostgreSQL + Prisma 7 (`@prisma/adapter-pg`), Redis + BullMQ, Playwright · React 19 + Vite + Tailwind · Expo 58 / React Native 0.88 + TypeScript · Chrome Manifest V3 |
+| **Size** | Four codebases (~81.8k lines of JS/TS across source & tests); 31 database models; 13 SQL migrations |
+| **Tests** | **648 automated tests**: server 381 (353 offline pass, 28 DB/Chromium-gated), web 84, extension 99, mobile 84 |
 
 ## 1. The real-world problem
 
@@ -41,7 +41,7 @@ The API stays thin: it authenticates, validates and enqueues. Slow or failure-pr
 
 ## 4. Backend and API design
 
-- ~80 REST endpoints across 15 route modules, versioned by path prefix, consistent `{ message, code }` error bodies, rate limiting on auth, deletion and expensive endpoints.
+- ~90+ REST endpoints across 21 route modules, versioned by path prefix, consistent `{ message, code }` error bodies, rate limiting on auth, deletion and expensive endpoints.
 - **Authorization is server-side and re-checked on every request**: the account row (status, role, token version) is read from the database each time, never trusted from a token, so a block, deletion or demotion takes effect on the next call from any client.
 - Idempotent writes (unique keys, `ON CONFLICT` company upserts, deterministic queue job ids) for the places where concurrency is real: parallel ingests of the same posting, repeated "apply" clicks, refresh-token races.
 
@@ -91,7 +91,7 @@ One ingestion function (`ingestJob`) is the only way a job enters the system, wh
 
 ## 11. Testing and reliability
 
-- 532 tests; the account/isolation suites drive the real routes and middleware over HTTP against a strict in-memory database that models cascades, foreign-key violations and transaction rollback, plus tests against a real PostgreSQL 16.
+- 648 tests; the account/isolation and lifecycle suites drive the real routes and middleware over HTTP against a strict in-memory database that models cascades, foreign-key violations and transaction rollback, plus real-PostgreSQL migration and retention tests (CI uses PostgreSQL 19).
 - CI runs lint, typecheck, build and all suites on every change, with a PostgreSQL service so the database tests are not skipped.
 - Reliability features: queue retries with backoff, exactly-once reminders (unique dedupe key), crash-safe discovery-run status handling, and non-cacheable polling endpoints.
 

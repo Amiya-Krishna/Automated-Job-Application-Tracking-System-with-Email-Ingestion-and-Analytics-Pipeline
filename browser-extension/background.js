@@ -1,14 +1,4 @@
-import { DEFAULT_API_BASE_URL, DEFAULT_WEB_APP_URL } from "./config.js";
-
-async function getApiBaseUrl() {
-  const { apiBaseUrl } = await chrome.storage.local.get("apiBaseUrl");
-  return (apiBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, "");
-}
-
-async function getWebAppUrl() {
-  const { webAppUrl } = await chrome.storage.local.get("webAppUrl");
-  return (webAppUrl || DEFAULT_WEB_APP_URL).replace(/\/+$/, "");
-}
+import { getApiBaseUrl, getWebAppUrl } from "./config.js";
 
 // User-safe messages. Raw backend/network errors never reach the UI: anything
 // that is not a TTError below is reported with GENERIC_MESSAGE.

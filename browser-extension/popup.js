@@ -1,3 +1,5 @@
+import { formatDate, SOURCE_LABEL, STATUS_OPTIONS } from "./config.js";
+
 // ---------- messaging / small helpers ----------
 const describe = (result, fallback) =>
   window.TrackTrailErrors.describe(result, fallback);
@@ -92,16 +94,6 @@ const confirmDialog = $("confirmDialog");
 const confirmMessage = $("confirmMessage");
 const confirmCancel = $("confirmCancel");
 const confirmDelete = $("confirmDelete");
-
-const STATUS_OPTIONS = [
-  "Interested",
-  "Applied",
-  "Interview Scheduled",
-  "Assessment",
-  "Offer Received",
-  "Rejected",
-  "Withdrawn",
-];
 
 // ---------- state ----------
 let currentUser = null;
@@ -210,13 +202,6 @@ confirmDelete.addEventListener("click", async () => {
 });
 
 // ---------- helpers ----------
-function formatDate(value) {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
-
 function statusClass(status) {
   const normalized = (status || "Applied").trim();
   const match = STATUS_OPTIONS.find((k) => k.toLowerCase() === normalized.toLowerCase());
@@ -559,8 +544,6 @@ forgotPasswordLink.addEventListener("click", async () => {
 // ---------- THIS PAGE: Detect → Understand → Save / Analyze → Confirm → Open ----------
 // phase: loading | unsupported | not_ready | none | error | ready | tracked | saved
 const page = { phase: "loading", saveJob: null, job: null, tracked: null, error: null, saving: false, opening: false, status: "Applied", incomplete: false, source: "", typed: { role: null, company: null } };
-const SOURCE_LABEL = { linkedin: "LinkedIn", indeed: "Indeed", naukri: "Naukri", internshala: "Internshala", wellfound: "Wellfound", unstop: "Unstop" };
-
 function stateBox(kind, text, ...actions) {
   return h("div", { class: `stateBox ${kind}` }, h("p", { class: "stateBox-text", text }), ...actions);
 }

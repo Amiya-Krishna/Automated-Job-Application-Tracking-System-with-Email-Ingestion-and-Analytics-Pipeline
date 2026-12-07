@@ -11,6 +11,7 @@ const { logSystemActivity } = require("../services/systemActivityService");
 const { softDeleteJob, writeDeletionAudit, runInTx, JobActionError } = require("../services/jobHistoryService");
 const { runScheduledCleanupPass } = require("../services/deletedJobCleanupService");
 const { parseSafeDate } = require("../services/textUtils");
+const { TRACKED_STATUSES: CANONICAL_STATUSES } = require("../services/capabilities");
 const { classifyJobInformation, normalizeSkillsList } = require("../services/jobClassifier");
 
 router.use("/history", auth, require("./jobHistoryRoutes"));
@@ -28,17 +29,7 @@ router.post("/cleanup-expired", async (req, res) => {
   return res.json(result);
 });
 
-const TRACKED_STATUSES = [
-  "Interested",
-  "Applied",
-  "Interview Scheduled",
-  "Interview",
-  "Assessment",
-  "Offer Received",
-  "Offer",
-  "Rejected",
-  "Withdrawn",
-];
+const TRACKED_STATUSES = [...CANONICAL_STATUSES, "Interview", "Offer"];
 
 function cleanSalary(v) {
   return typeof v === "string" && v.trim() ? v.trim().slice(0, 255) : null;
@@ -155,10 +146,9 @@ router.post("/", auth, async (req, res) => {
     // ADMIN-CREATED JOB -> ALWAYS GLOBAL, visible to every user regardless of source (manual/email/extension).
     if (isAdminRole(role)) {
       const { ingestJob } = require("../services/ingestionService");
-      const result = await ingestJob({
-        title: String(req.body.role).trim().slice(0, 255),
-        company: String(req.body.company).trim().slice(0, 255),
-        description: typeof req.body.description === "string" ? req.body.description : "",
+      const rawCompany = String(req.body.company).trim();
+      const rawRole = String(req.body.role).trim();
+      const baseJob = {
         location: cleanOptStr(req.body.location, 255),
         remoteType: cleanOptStr(req.body.remoteType, 20),
         experienceLevel: cleanOptStr(req.body.experienceLevel, 40),
@@ -168,6 +158,12 @@ router.post("/", auth, async (req, res) => {
         sourceName: ownership.sourceName,
         sourceType: ownership.sourceType,
         platform: ownership.platform,
+      };
+      const result = await ingestJob({
+        ...baseJob,
+        title: rawRole.slice(0, 255),
+        company: rawCompany.slice(0, 255),
+        description: typeof req.body.description === "string" ? req.body.description : "",
         sourceUrl: req.body.sourceUrl || `internal://admin-job/${Date.now()}`,
         externalJobId: req.body.externalJobId ? String(req.body.externalJobId).slice(0, 255) : null,
         postedAt: req.body.postedAt != null ? parseSafeDate(req.body.postedAt) : new Date(),
@@ -178,22 +174,13 @@ router.post("/", auth, async (req, res) => {
       });
 
       const resolvedId = result.status === "duplicate" ? result.canonicalJobId : result.jobId;
-      const statusCode = result.status === "duplicate" ? 200 : 201;
-      return res.status(statusCode).json({
+      return res.status(result.status === "duplicate" ? 200 : 201).json({
+        ...baseJob,
         id: Number(resolvedId),
         engineJobId: String(resolvedId),
-        company: String(req.body.company).trim(),
-        role: String(req.body.role).trim(),
-        title: String(req.body.role).trim(),
-        location: cleanOptStr(req.body.location, 255),
-        remoteType: cleanOptStr(req.body.remoteType, 20),
-        experienceLevel: cleanOptStr(req.body.experienceLevel, 40),
-        jobType: cleanOptStr(req.body.jobType, 40),
-        salaryText: cleanSalary(req.body.salaryText),
-        skills: cleanSkills(req.body.skills, req.body.description || ""),
-        sourceName: ownership.sourceName,
-        sourceType: ownership.sourceType,
-        platform: ownership.platform,
+        company: rawCompany,
+        role: rawRole,
+        title: rawRole,
         sourceUrl: req.body.sourceUrl || null,
         visibility: "GLOBAL",
         createdByRole: "ADMIN",

@@ -31,15 +31,15 @@ The separation is deliberate: scraping and browser automation are slow and failu
 
 | Directory | Purpose |
 |---|---|
-| `routes/` | 15 route modules |
+| `routes/` | 21 route modules |
 | `middleware/` | Authentication, admin authorization, rate limiting, CORS |
-| `lib/` | Prisma, sessions, account status and schema checks |
-| `services/` | Ingestion, deduplication, matching, learning, reminders, push, account management, resume tailoring and discovery |
+| `lib/` | Prisma 7 (`@prisma/adapter-pg`), sessions, account status and schema checks |
+| `services/` | Ingestion, deduplication, matching, learning, reminders, push, account/catalog deletion, job history, email extraction, resume tailoring and discovery |
 | `adapters/` | Job-source adapters |
 | `workers/` | BullMQ worker implementations |
 | `queue/` | Queue definitions |
-| `prisma/` | Prisma schema and 9 SQL migrations |
-| `tests/` | 311 server tests |
+| `prisma/` | Prisma schema (31 models) and 13 SQL migrations |
+| `tests/` | 381 server tests (353 offline unit/HTTP + 8 Postgres + 20 Chromium E2E) |
 
 ## Local setup
 

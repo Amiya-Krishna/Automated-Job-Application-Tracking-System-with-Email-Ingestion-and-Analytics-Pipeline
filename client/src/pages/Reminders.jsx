@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import api from "../api";
 import AppShell from "../components/AppShell";
 import { EmptyState, ErrorState, LoadingSkeleton } from "../components/StateViews";
+import { formatDateTime } from "../utils/dates";
 import toast from "react-hot-toast";
 
 const REMINDER_TYPES = [
@@ -22,18 +23,7 @@ function typeLabel(type) {
   return REMINDER_TYPES.find((t) => t.value === type)?.label || "Follow-up";
 }
 
-function formatDue(value) {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+const formatDue = (value) => formatDateTime(value, { includeYear: true, twoDigitHour: true, fallback: "—" });
 
 function Reminders() {
   const [reminders, setReminders] = useState([]);

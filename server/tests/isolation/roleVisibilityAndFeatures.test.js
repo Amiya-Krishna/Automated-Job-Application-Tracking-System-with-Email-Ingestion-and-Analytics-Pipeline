@@ -607,3 +607,17 @@ test("Advanced search and filtering parameters preserve role-based visibility", 
   assert.equal(filtered.body.data.length, 1);
   assert.equal(filtered.body.data[0].title, "Global Principal Architect");
 });
+
+test("Admin POST /api/jobs echoes full trimmed company and role even when longer than 255 characters", async () => {
+  const longCompany = `LongCompany-${"A".repeat(260)}`;
+  const longRole = `LongRole-${"B".repeat(260)}`;
+  const res = await req("POST", "/api/jobs", ADMIN_ID, {
+    company: `  ${longCompany}  `,
+    role: `  ${longRole}  `,
+    description: "Long field regression check",
+  });
+  assert.equal(res.status, 201);
+  assert.equal(res.body.company, longCompany);
+  assert.equal(res.body.role, longRole);
+  assert.equal(res.body.title, longRole);
+});

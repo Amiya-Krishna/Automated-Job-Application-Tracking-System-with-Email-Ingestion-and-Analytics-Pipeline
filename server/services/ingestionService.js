@@ -13,7 +13,7 @@ const {
   normalizeOrigin,
 } = require("./visibility");
 const { logSystemActivity } = require("./systemActivityService");
-const { classifyJobInformation } = require("./jobClassifier");
+const { classifyJobInformation, classifyJobRecord } = require("./jobClassifier");
 
 function resolveSourceType(sourceName, explicitSourceType) {
   if (explicitSourceType && Object.values(SOURCE_TYPES).includes(explicitSourceType)) {
@@ -382,19 +382,7 @@ async function reclassifyStoredJobs({ limit = 500 } = {}) {
 
   let updated = 0;
   for (const row of rows) {
-    const classified = classifyJobInformation({
-      title: row.title,
-      company: row.company_name,
-      description: row.description,
-      location: row.location,
-      remoteType: row.remote_type,
-      salaryText: row.salary_text,
-      jobType: row.job_type,
-      experienceLevel: row.experience_level,
-      skills: row.skills,
-      structuredDetails: row.structured_details,
-      applicationDeadline: row.application_deadline,
-    });
+    const classified = classifyJobRecord(row, { company: row.company_name });
     const prevSkills = Array.isArray(row.skills) ? row.skills : [];
     const changed =
       JSON.stringify(prevSkills) !== JSON.stringify(classified.skills) ||

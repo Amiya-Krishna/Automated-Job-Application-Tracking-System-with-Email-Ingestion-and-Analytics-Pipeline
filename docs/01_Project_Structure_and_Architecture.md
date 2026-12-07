@@ -3,7 +3,7 @@
 ## 1. System overview
 
 ```
- Web (React 19)   Mobile (Expo 57)   Chrome extension (MV3)   Admin console (inside the web app)
+ Web (React 19)   Mobile (Expo 58)   Chrome extension (MV3)   Admin console (inside the web app)
         \               |                   |                        /
          +--------------+---- REST API (Express 5, server.js) -------+
                          security headers · CORS allow-list · JSON
@@ -31,15 +31,15 @@ Why they are separate: scraping and browser automation take seconds to minutes a
 ```
 server/
   server.js, worker.js          process entry points
-  routes/                       15 route modules (auth, admin, jobs, gmail, resume, scrape, ...)
+  routes/                       21 route modules (auth, admin, jobs, jobHistory, gmail, resume, scrape, ...)
   middleware/                   authMiddleware, requireAdmin, rateLimit, corsOptions
-  lib/                          prisma client, sessions (refresh tokens), accountStatus, schemaCheck
-  services/                     ingestion, dedup, matching, learning, reminders, push, account deletion,
-                                catalog deletion, visibility rules, resumeTailoring/, jobBoards/, jobDiscovery/
+  lib/                          prisma 7 (@prisma/adapter-pg), sessions, accountStatus, schemaCheck
+  services/                     ingestion, deduplication, matching, learning, reminders, push, account deletion,
+                                catalog deletion, visibility rules, email extraction, job history, resumeTailoring/, jobBoards/, jobDiscovery/
   adapters/                     one adapter per job source + shared factory
   workers/                      BullMQ workers
-  prisma/                       schema.prisma + migrations/ (9)
-  tests/                        311 tests (accounts, admin, auth, isolation, jobs, notifications, resumeTailoring, ...)
+  prisma/                       schema.prisma + migrations/ (13)
+  tests/                        381 tests (accounts, admin, auth, gmail, isolation, jobs, notifications, resumeTailoring, ...)
 client/                         React 19 + Vite + Tailwind + Recharts web app and admin console
 mobile/                         Expo Router app (TypeScript strict, TanStack Query)
 browser-extension/              Manifest V3 extension (service worker, content scripts, popup, dashboard)
@@ -47,7 +47,7 @@ browser-extension/              Manifest V3 extension (service worker, content s
 
 ## 3. Data model
 
-PostgreSQL is the source of truth. 22 Prisma models (`server/prisma/schema.prisma`) fall into two ownership classes.
+PostgreSQL is the source of truth. 31 Prisma models (`server/prisma/schema.prisma`) fall into two ownership classes.
 
 **Shared catalog (global, no user foreign key)**
 
@@ -77,7 +77,7 @@ PostgreSQL is the source of truth. 22 Prisma models (`server/prisma/schema.prism
 
 ### Migrations
 
-`server/prisma/migrations/` contains nine migrations, starting with an idempotent **baseline** (`20260801000000_baseline_core_tables`) so an empty database can be built from the repository alone. Every migration is written to be re-runnable (`IF NOT EXISTS`, guarded `DO` blocks). The baseline is also guarded so that, replayed after the later migrations on a database that predates it, it cannot recreate the legacy full unique index on `jobs`; the test covers that replay and asserts the exact set of unique indexes. On a database that already has the full schema, record the baseline with `prisma migrate resolve --applied` instead of running it. A test (`tests/accounts/migrationChain.test.js`, real PostgreSQL) applies the whole chain twice to an empty database and compares tables, columns, types, nullability, named indexes and delete rules against `schema.prisma`. Apply in production with `npx prisma migrate deploy` (never `migrate dev`).
+`server/prisma/migrations/` contains 13 migrations, starting with an idempotent **baseline** (`20260801000000_baseline_core_tables`) so an empty database can be built from the repository alone. Every migration is written to be re-runnable (`IF NOT EXISTS`, guarded `DO` blocks). The baseline is also guarded so that, replayed after the later migrations on a database that predates it, it cannot recreate the legacy full unique index on `jobs`; the test covers that replay and asserts the exact set of unique indexes. On a database that already has the full schema, record the baseline with `prisma migrate resolve --applied` instead of running it. A test (`tests/accounts/migrationChain.test.js`, real PostgreSQL) applies the whole chain twice to an empty database and compares tables, columns, types, nullability, named indexes and delete rules against `schema.prisma`. Apply in production with `npx prisma migrate deploy` (never `migrate dev`).
 
 ## 4. Authentication and sessions
 

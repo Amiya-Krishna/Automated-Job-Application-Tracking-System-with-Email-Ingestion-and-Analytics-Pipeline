@@ -51,3 +51,26 @@ export function formatApplicationDeadline(value) {
   if (!monthName) return null;
   return `${d.getUTCDate()} ${monthName} ${year}`;
 }
+
+export function formatDate(value, fallback = "—", utc = false) {
+  if (!value) return fallback;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return fallback;
+  const opts = { month: "short", day: "numeric", year: "numeric" };
+  if (utc) opts.timeZone = "UTC";
+  return d.toLocaleDateString(undefined, opts);
+}
+
+export function formatDateTime(value, { includeYear = false, twoDigitHour = false, fallback = "" } = {}) {
+  if (!value) return fallback;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return fallback;
+  const options = {
+    month: "short",
+    day: "numeric",
+    hour: twoDigitHour ? "2-digit" : "numeric",
+    minute: "2-digit",
+  };
+  if (includeYear) options.year = "numeric";
+  return d.toLocaleString(undefined, options);
+}

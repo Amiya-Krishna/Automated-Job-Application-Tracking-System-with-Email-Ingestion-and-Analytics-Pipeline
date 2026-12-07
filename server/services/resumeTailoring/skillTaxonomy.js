@@ -17,6 +17,7 @@
 //   family : same interchangeable-ish category (AWS / GCP / Azure)
 
 const { TAXONOMY_VERSION } = require("./constants");
+const { escapeRegex: escapeRe } = require("../textUtils");
 
 // [id, displayName, aliases[], { family, implies[] }]
 const RAW = [
@@ -224,7 +225,6 @@ for (const s of SKILLS.values()) {
   for (const i of s.implies) if (!SKILLS.has(i)) throw new Error(`taxonomy: ${s.id} implies unknown ${i}`);
 }
 
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 const FLEX_SPACE = (s) => s.replace(/(?:\\\s|\s)+/g, "\\s+");
 
 /** Compile one alias spec ("foo" | "=Foo" | "~Go") to a global RegExp. */

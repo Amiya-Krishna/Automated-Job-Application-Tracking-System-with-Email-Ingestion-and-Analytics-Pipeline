@@ -18,6 +18,7 @@ import { useSources } from '@/hooks/use-sources';
 import { useTheme } from '@/hooks/use-theme';
 import { ApiError } from '@/types/api';
 import type { ScrapeRun } from '@/types/scrape';
+import { formatDateTime as fmtDateTime } from '@/utils/format';
 
 // Admin-only (rendered only when user.role === 'admin'; the API enforces it too).
 // Same adapters the web client offers (client/src/pages/JobDiscovery.jsx) —
@@ -39,12 +40,6 @@ const RUN_STATUS_LABEL: Record<string, string> = {
   failed: 'Failed',
   blocked: 'Blocked',
 };
-
-function fmtDateTime(value: string) {
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
 
 /** Honest summary of a finished run — never implies jobs were found when every source came back empty/blocked. */
 function RunResultsSummary({ run }: { run: ScrapeRun }) {

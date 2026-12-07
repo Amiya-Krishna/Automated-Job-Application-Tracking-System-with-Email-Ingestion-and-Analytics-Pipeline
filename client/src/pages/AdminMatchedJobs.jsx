@@ -5,20 +5,13 @@ import AppShell from "../components/AppShell";
 import ConfirmDialog from "../components/ConfirmDialog";
 import toast from "react-hot-toast";
 import { safeWebUrl } from "../utils/links";
+import { formatDate } from "../utils/dates";
+import { SOURCE_LABELS as BASE_SOURCE_LABELS } from "../utils/constants";
 
 const SOURCE_LABELS = {
-  MANUAL: "Manual",
-  EMAIL: "Email",
+  ...BASE_SOURCE_LABELS,
   BROWSER_EXTENSION: "Browser Extension",
-  DISCOVERY: "Discovery",
 };
-
-function formatDate(value) {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
 
 // Admin Panel Matched Jobs: system-wide catalog visibility WITHOUT candidate actions
 // ("Tailor Resume" and "Queue Apply" are strictly removed here) and without redundant
@@ -214,7 +207,7 @@ function AdminMatchedJobs() {
                     <p className="mt-3 text-[11px] text-slate-400 dark:text-slate-500">
                       Creator: {job.createdBy?.name || job.createdBy?.email || (job.owner_user_id ? "User" : "Admin / System")}
                       {job.created_at || job.scraped_at || job.posted_at
-                        ? ` · ${formatDate(job.created_at || job.scraped_at || job.posted_at)}`
+                        ? ` · ${formatDate(job.created_at || job.scraped_at || job.posted_at, "")}`
                         : ""}
                     </p>
                   </div>

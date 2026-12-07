@@ -4,6 +4,7 @@ import api from "../api";
 import AppShell from "../components/AppShell";
 import ConfirmDialog from "../components/ConfirmDialog";
 import toast from "react-hot-toast";
+import { formatDateTime } from "../utils/dates";
 
 // Matches the real backend contract in server/routes/scrapeRoutes.js —
 // nothing here is invented. POST /api/scrape/run body:
@@ -91,18 +92,6 @@ function formatSourceErrorMessage(message) {
   }
 
   return normalized.replace(/\n{3,}/g, "\n\n").trim();
-}
-
-function formatDateTime(value) {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }
 
 // Renders the honest outcome of a finished run — never fabricates a

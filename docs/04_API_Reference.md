@@ -41,6 +41,16 @@ Legend: 🔓 public · 🔑 any signed-in, active user · 🛡 admin only.
 | `POST /track/:jobId` | User-only (`403` for Admin): add a visible job into the caller's tracked pipeline (`{ status?, notes?, interviewDate?, applicationDate? }`). |
 | `GET /:id/history` | Status transition history (`previousStatus`, `newStatus`, `note`, `createdAt`) for one of the caller's tracked jobs. |
 | `PUT /:id` · `DELETE /:id` | Update / delete one of the caller's jobs (`404` otherwise). |
+| `POST /cleanup-expired` | Cron only (`x-cron-secret`): permanently deletes soft-deleted jobs past the 30-day UTC retention deadline. |
+
+Job History & Deletion Recovery (`/api/jobs/history`, 🔑 unless noted):
+
+| Method & path | Purpose |
+|---|---|
+| `GET /` · `GET /stats` | Chronological year/month grouped archive (`onlyDeleted=true` for soft-deleted archive), facets and KPI counts. |
+| `DELETE /:id` · `POST /bulk-delete` | Soft-delete owned private/user jobs (or any job for Admin) into 30-day recovery (`200`), audited in `job_deletion_logs`. |
+| `POST /:id/restore` · `DELETE /:id/permanent` | Restore or immediately hard-delete an authorized soft-deleted job. |
+| `POST /cleanup` | Admin-only (🛡): manually run 30-day expired deletion cleanup. |
 
 `POST /api/ingest` (🔑) — extension capture: `{ title, company, description, sourceName, sourceUrl, ... }` → queued (`202`) with a deterministic queue id. Can only create the caller's **private** job.
 
@@ -82,8 +92,11 @@ Legend: 🔓 public · 🔑 any signed-in, active user · 🛡 admin only.
 | `GET /auth-url?source=web\|extension\|mobile&redirectUri=&returnTo=` | 🔑 | Returns the Google consent URL. The redirect is signed into a short-lived `state` token and validated against an allow-list (no open redirect). |
 | `GET /callback` | 🔓 (signed `state`) | OAuth callback. Saves the refresh token only for an **active** account named by the state. |
 | `GET /status` · `POST /disconnect` | 🔑 | Connection state; revoke and remove the stored grant. |
-| `GET /scan?days=1–365&limit=1–50` | 🔑 | Read-only (`gmail.readonly`) metadata scan; returns relevance-scored job mail with suggested company/role/status. |
-| `POST /import` | 🔑 | Adds a scanned email as a private tracked job. |
+| `GET /scan?days=1–365&limit=1–150` | 🔑 | Full MIME scan over the 30d window returning job opportunities, status updates, and stats. |
+| `POST /sync` | 🔑 | Full Gmail sync persisting deduplicated `GmailOpportunity` records and processed message keys cleanly per user. |
+| `GET /opportunities` · `GET /opportunities/:id` | 🔑 | List or inspect persisted Gmail opportunities (`?status=active\|saved\|dismissed\|all`). |
+| `POST /opportunities/:id/save` · `/track` · `/dismiss` | 🔑 | Bookmark/save, convert into a tracked application, or dismiss a discovered Gmail opportunity. |
+| `POST /import` | 🔑 | Adds a scanned email update as a private tracked job (and mirrors private engine job when eligible). |
 
 ## 7. Resume tailoring — `/api/resume` (🔑)
 
@@ -115,6 +128,7 @@ Documented in [docs/09](09_Gmail_Integration_and_Resume_Tailoring.md): `GET /cur
 | `GET /overview` | Counts: users, admins, blocked users, global jobs, private jobs, companies, sources, discovery runs, source distribution. |
 | `GET /profile` · `PATCH /profile` | Admin identity and security metadata (`activeSessions`, `tokenVersion`); rejects candidate resume/skill fields. |
 | `GET /jobs` · `POST /jobs` | List indexed catalog jobs or publish a `GLOBAL` job. |
+| `GET /job-deletion-logs` | View audit trail of job soft deletions, bulk removals, restores, and permanent purges. |
 | `GET /users?q=&status=&role=&page=&pageSize=` | Paged user list (no secrets). |
 | `POST /users/:id/block` · `POST /users/:id/unblock` | Reversible account block. |
 | `DELETE /users/:id` | Permanent deletion of a normal user. |

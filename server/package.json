@@ -4,7 +4,6 @@
   "description": "",
   "main": "server.js",
   "scripts": {
-    "db:migrate": "node migrate.js",
     "prisma:generate": "prisma generate && tsc -p tsconfig.prisma.json",
     "prisma:migrate": "node scripts/refuseInProduction.js && prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",

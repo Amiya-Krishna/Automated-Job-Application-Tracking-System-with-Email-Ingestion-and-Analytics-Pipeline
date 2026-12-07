@@ -1,22 +1,7 @@
 import { Link } from "react-router-dom";
 import { safeWebUrl } from "../utils/links";
-
-const SOURCE_LABELS = {
-  MANUAL: "Manual",
-  EMAIL: "Email",
-  BROWSER_EXTENSION: "Extension",
-  DISCOVERY: "Discovery",
-  manual: "Manual",
-  gmail: "Email",
-  extension: "Extension",
-  linkedin: "LinkedIn",
-  indeed: "Indeed",
-  naukri: "Naukri",
-  internshala: "Internshala",
-  wellfound: "Wellfound",
-  unstop: "Unstop",
-  remotive: "Remotive",
-};
+import { formatDate } from "../utils/dates";
+import { SOURCE_LABELS } from "../utils/constants";
 
 function scoreStyle(score) {
   if (score >= 70)
@@ -24,17 +9,6 @@ function scoreStyle(score) {
   if (score >= 40)
     return "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300";
   return "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
-}
-
-function formatDate(value) {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
 }
 
 function JobCard({
@@ -162,7 +136,7 @@ function JobCard({
         <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500">
           <span>
             {job.posted_at || job.scraped_at
-              ? `Posted ${formatDate(job.posted_at || job.scraped_at)}`
+              ? `Posted ${formatDate(job.posted_at || job.scraped_at, "")}`
               : ""}
           </span>
           {(job.notesCount > 0 || job.remindersCount > 0) && (

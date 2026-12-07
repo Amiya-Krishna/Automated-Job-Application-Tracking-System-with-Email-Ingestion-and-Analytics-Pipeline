@@ -1,7 +1,8 @@
 const prisma = require("../lib/prisma");
 const { isAdminRole, VISIBILITY, CREATOR_ROLE } = require("./visibility");
+const { classifyJobRecord } = require("./jobClassifier");
+const { parsePositiveInt } = require("./textUtils");
 const { logSystemActivity } = require("./systemActivityService");
-const { classifyJobInformation } = require("./jobClassifier");
 
 const MONTH_NAMES = [
   "January",
@@ -17,10 +18,21 @@ const MONTH_NAMES = [
   "November",
   "December",
 ];
-
 const IN_FLIGHT_APP_STATUSES = ["queued", "pending", "applying", "processing", "running"];
 const DELETION_RETENTION_DAYS = 30;
 const DELETION_RETENTION_MS = DELETION_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+const DEFAULT_TX_OPTIONS = {
+  maxWait: Math.max(5000, Number(process.env.PRISMA_TX_MAX_WAIT_MS) || 15000),
+  timeout: Math.max(10000, Number(process.env.PRISMA_TX_TIMEOUT_MS) || 30000),
+};
+
+const HISTORY_JOB_INCLUDE = {
+  companies: { select: { name: true } },
+  job_sources: { select: { name: true, scope: true } },
+  owner: { select: { id: true, name: true, email: true } },
+  createdBy: { select: { id: true, name: true, email: true, role: true } },
+};
 
 class JobActionError extends Error {
   constructor(status, message, code = "job_action_error", extra = {}) {
@@ -30,11 +42,6 @@ class JobActionError extends Error {
     Object.assign(this, extra);
   }
 }
-
-const DEFAULT_TX_OPTIONS = {
-  maxWait: Math.max(5000, Number(process.env.PRISMA_TX_MAX_WAIT_MS) || 15000),
-  timeout: Math.max(10000, Number(process.env.PRISMA_TX_TIMEOUT_MS) || 30000),
-};
 
 async function runInTx(db, fn, txOptions = {}) {
   if (db && typeof db.$transaction === "function") {
@@ -49,12 +56,8 @@ function getCreationTimestamp(job) {
   return Number.isNaN(d.getTime()) ? new Date() : d;
 }
 
-function parsePositiveInt(value) {
-  if (value === undefined || value === null || value === "") return null;
-  const str = String(value).trim();
-  if (!/^\d+$/.test(str)) return null;
-  const n = Number(str);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
+function getJobVisibility(job) {
+  return job?.visibility || (job?.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL);
 }
 
 /**
@@ -70,7 +73,7 @@ function canDeleteJob(actor, job) {
   const actorId = Number(actor.id);
   if (!Number.isInteger(actorId) || actorId < 1) return false;
 
-  const vis = String(job.visibility || (job.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL)).toUpperCase();
+  const vis = String(getJobVisibility(job)).toUpperCase();
   const creatorRole = String(job.created_by_role || (job.owner_user_id ? CREATOR_ROLE.USER : CREATOR_ROLE.ADMIN)).toUpperCase();
 
   // Regular users can NEVER delete Admin-created global jobs.
@@ -91,7 +94,7 @@ function canViewJob(actor, job) {
   if (!actor || !actor.id || !job) return false;
   if (isAdminRole(actor.role)) return true;
   if (job.deleted_at != null) return false;
-  const vis = String(job.visibility || (job.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL)).toUpperCase();
+  const vis = String(getJobVisibility(job)).toUpperCase();
   if (vis === VISIBILITY.GLOBAL && job.owner_user_id == null) return true;
   return job.owner_user_id != null && Number(job.owner_user_id) === Number(actor.id);
 }
@@ -99,8 +102,7 @@ function canViewJob(actor, job) {
 function getRetentionDeadline(deletedAt) {
   if (!deletedAt) return null;
   const d = new Date(deletedAt);
-  if (Number.isNaN(d.getTime())) return null;
-  return new Date(d.getTime() + DELETION_RETENTION_MS).toISOString();
+  return Number.isNaN(d.getTime()) ? null : new Date(d.getTime() + DELETION_RETENTION_MS).toISOString();
 }
 
 function getRetentionCutoffDate(now = new Date()) {
@@ -108,75 +110,60 @@ function getRetentionCutoffDate(now = new Date()) {
   return new Date(current.getTime() - DELETION_RETENTION_MS);
 }
 
-function buildSqlFilters({
-  userId,
-  isAdmin,
-  showDeleted,
-  search,
-  visibility,
-  ownerId,
-  sourceType,
-  year,
-  month,
-}) {
-  const clauses = ["j.status IS DISTINCT FROM 'duplicate'"];
+function buildDeletionAuditPayload(rec, { deletedByUserId, deletedByRole, deletionType, reason = null, deletedAt = new Date() }) {
+  return {
+    jobId: rec.id,
+    trackedJobId: null,
+    deletedByUserId,
+    deletedByRole,
+    deletionType,
+    jobVisibility: getJobVisibility(rec),
+    jobOwnerUserId: rec.owner_user_id ?? null,
+    jobTitle: rec.title ? String(rec.title).slice(0, 255) : null,
+    companyName: rec.companies?.name ? String(rec.companies.name).slice(0, 255) : null,
+    reason,
+    deletedAt,
+  };
+}
+
+// ---------- History Query & Serialization ----------
+
+function buildSqlFilters({ userId, isAdmin, showDeleted, search, visibility, ownerId, sourceType, year, month }) {
+  const clauses = ["j.status IS DISTINCT FROM 'duplicate'", showDeleted ? "j.deleted_at IS NOT NULL" : "j.deleted_at IS NULL"];
   const params = [];
   const push = (val) => {
     params.push(val);
     return `$${params.length}`;
   };
 
-  if (showDeleted) {
-    clauses.push("j.deleted_at IS NOT NULL");
-  } else {
-    clauses.push("j.deleted_at IS NULL");
-  }
-
   if (!isAdmin) {
-    const uidPlaceholder = push(Number(userId));
-    if (showDeleted) {
-      clauses.push(
-        `(((j.owner_user_id = ${uidPlaceholder}::int) OR (j.created_by_user_id = ${uidPlaceholder}::int AND j.created_by_role = 'USER')) AND NOT (j.visibility = 'GLOBAL' AND COALESCE(j.created_by_role, 'ADMIN') <> 'USER'))`,
-      );
-    } else {
-      clauses.push(
-        `((j.visibility = 'GLOBAL' AND j.owner_user_id IS NULL) OR j.owner_user_id = ${uidPlaceholder}::int)`,
-      );
-    }
+    const uid = push(Number(userId));
+    clauses.push(
+      showDeleted
+        ? `(((j.owner_user_id = ${uid}::int) OR (j.created_by_user_id = ${uid}::int AND j.created_by_role = 'USER')) AND NOT (j.visibility = 'GLOBAL' AND COALESCE(j.created_by_role, 'ADMIN') <> 'USER'))`
+        : `((j.visibility = 'GLOBAL' AND j.owner_user_id IS NULL) OR j.owner_user_id = ${uid}::int)`,
+    );
   } else if (ownerId) {
-    const ownerPlaceholder = push(Number(ownerId));
-    clauses.push(`(j.owner_user_id = ${ownerPlaceholder}::int OR j.created_by_user_id = ${ownerPlaceholder}::int)`);
+    const oid = push(Number(ownerId));
+    clauses.push(`(j.owner_user_id = ${oid}::int OR j.created_by_user_id = ${oid}::int)`);
   }
 
   if (visibility === VISIBILITY.GLOBAL || visibility === VISIBILITY.PRIVATE) {
-    const visPlaceholder = push(visibility);
-    clauses.push(`j.visibility = ${visPlaceholder}`);
+    clauses.push(`j.visibility = ${push(visibility)}`);
   }
-
   if (["MANUAL", "EMAIL", "BROWSER_EXTENSION", "DISCOVERY"].includes(sourceType)) {
-    const srcPlaceholder = push(sourceType);
-    clauses.push(`j.source_type = ${srcPlaceholder}`);
+    clauses.push(`j.source_type = ${push(sourceType)}`);
   }
-
   if (search) {
-    const qPlaceholder = push(`%${search}%`);
-    clauses.push(
-      `(j.title ILIKE ${qPlaceholder} OR COALESCE(c.name, '') ILIKE ${qPlaceholder} OR COALESCE(j.location, '') ILIKE ${qPlaceholder})`,
-    );
+    const q = push(`%${search}%`);
+    clauses.push(`(j.title ILIKE ${q} OR COALESCE(c.name, '') ILIKE ${q} OR COALESCE(j.location, '') ILIKE ${q})`);
   }
 
   const tsExpr = "COALESCE(j.created_at, j.scraped_at, now()) AT TIME ZONE 'UTC'";
   const whereWithoutDate = clauses.join(" AND ");
   const dateClauses = [...clauses];
-
-  if (year) {
-    const yPlaceholder = push(Number(year));
-    dateClauses.push(`EXTRACT(YEAR FROM ${tsExpr})::int = ${yPlaceholder}::int`);
-  }
-  if (month) {
-    const mPlaceholder = push(Number(month));
-    dateClauses.push(`EXTRACT(MONTH FROM ${tsExpr})::int = ${mPlaceholder}::int`);
-  }
+  if (year) dateClauses.push(`EXTRACT(YEAR FROM ${tsExpr})::int = ${push(Number(year))}::int`);
+  if (month) dateClauses.push(`EXTRACT(MONTH FROM ${tsExpr})::int = ${push(Number(month))}::int`);
 
   return {
     tsExpr,
@@ -194,52 +181,30 @@ function buildYearMonthTreeFromFacets(facetRows, sort = "newest") {
     const m = Number(row.month);
     const count = Number(row.count) || 0;
     if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12 || count <= 0) continue;
-    if (!byYear.has(y)) {
-      byYear.set(y, { year: y, count: 0, months: [] });
-    }
+    if (!byYear.has(y)) byYear.set(y, { year: y, count: 0, months: [] });
     const yEntry = byYear.get(y);
     yEntry.count += count;
-    yEntry.months.push({
-      month: m,
-      monthName: MONTH_NAMES[m - 1],
-      count,
-    });
+    yEntry.months.push({ month: m, monthName: MONTH_NAMES[m - 1], count });
   }
-
   const dir = sort === "oldest" ? 1 : -1;
   const years = [...byYear.values()].sort((a, b) => (a.year - b.year) * dir);
-  for (const y of years) {
-    y.months.sort((a, b) => (a.month - b.month) * dir);
-  }
+  for (const y of years) y.months.sort((a, b) => (a.month - b.month) * dir);
   return years;
 }
 
 function serializeHistoryJob(job, actor, isAdmin) {
   const createdAt = getCreationTimestamp(job);
-  const visibility = job.visibility || (job.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL);
+  const visibility = getJobVisibility(job);
   const createdByRole = job.created_by_role || (job.owner_user_id ? CREATOR_ROLE.USER : CREATOR_ROLE.ADMIN);
   const isOwner =
     (job.owner_user_id != null && Number(job.owner_user_id) === Number(actor.id)) ||
-    (job.created_by_user_id != null &&
-      Number(job.created_by_user_id) === Number(actor.id) &&
-      createdByRole === CREATOR_ROLE.USER);
+    (job.created_by_user_id != null && Number(job.created_by_user_id) === Number(actor.id) && createdByRole === CREATOR_ROLE.USER);
 
   const companyName = job.companies?.name || job.company || "Unknown company";
-  const classified = classifyJobInformation({
-    title: job.title,
-    company: companyName,
-    location: job.location,
-    remoteType: job.remote_type,
-    salaryText: job.salary_text,
-    jobType: job.job_type,
-    experienceLevel: job.experience_level,
-    skills: job.skills,
-    description: job.description,
-    structuredDetails: job.structured_details,
-    applicationDeadline: job.application_deadline,
-  });
+  const classified = classifyJobRecord(job, { company: companyName });
+  const deletable = canDeleteJob(actor, job);
 
-  const base = {
+  return {
     id: Number(job.id),
     title: job.title,
     company: companyName,
@@ -262,7 +227,7 @@ function serializeHistoryJob(job, actor, isAdmin) {
     postedAt: job.posted_at ? new Date(job.posted_at).toISOString() : null,
     deletedAt: job.deleted_at ? new Date(job.deleted_at).toISOString() : null,
     permanentDeleteAt: job.deleted_at ? getRetentionDeadline(job.deleted_at) : null,
-    deletionReason: isAdmin || canDeleteJob(actor, job) ? job.deletion_reason || null : null,
+    deletionReason: isAdmin || deletable ? job.deletion_reason || null : null,
     isOwner,
     // Keep internal provenance strictly for Admin dashboards/audits, never user-facing discovery cards.
     createdByRole: isAdmin ? createdByRole : null,
@@ -275,18 +240,14 @@ function serializeHistoryJob(job, actor, isAdmin) {
           ? "You"
           : job.owner?.name || job.createdBy?.name || "User"
       : null,
-    owner: isAdmin && job.owner
-      ? { id: job.owner.id, name: job.owner.name, email: job.owner.email }
-      : null,
+    owner: isAdmin && job.owner ? { id: job.owner.id, name: job.owner.name, email: job.owner.email } : null,
     createdBy: isAdmin && job.createdBy
       ? { id: job.createdBy.id, name: job.createdBy.name, email: job.createdBy.email, role: job.createdBy.role }
       : null,
-    canDelete: !job.deleted_at && canDeleteJob(actor, job),
-    canRestore: Boolean(job.deleted_at) && canDeleteJob(actor, job),
-    canPermanentDelete: Boolean(job.deleted_at) && canDeleteJob(actor, job),
+    canDelete: !job.deleted_at && deletable,
+    canRestore: Boolean(job.deleted_at) && deletable,
+    canPermanentDelete: Boolean(job.deleted_at) && deletable,
   };
-
-  return base;
 }
 
 function groupSerializedJobs(jobs, facetsYears, sort = "newest") {
@@ -294,9 +255,7 @@ function groupSerializedJobs(jobs, facetsYears, sort = "newest") {
   const facetCountByMonth = new Map();
   for (const y of facetsYears) {
     facetCountByYear.set(y.year, y.count);
-    for (const m of y.months) {
-      facetCountByMonth.set(`${y.year}-${m.month}`, m.count);
-    }
+    for (const m of y.months) facetCountByMonth.set(`${y.year}-${m.month}`, m.count);
   }
 
   const yearMap = new Map();
@@ -304,21 +263,10 @@ function groupSerializedJobs(jobs, facetsYears, sort = "newest") {
     const d = new Date(job.createdAt);
     const y = d.getUTCFullYear();
     const m = d.getUTCMonth() + 1;
-    if (!yearMap.has(y)) {
-      yearMap.set(y, {
-        year: y,
-        totalCount: facetCountByYear.get(y) ?? 0,
-        monthsMap: new Map(),
-      });
-    }
+    if (!yearMap.has(y)) yearMap.set(y, { year: y, totalCount: facetCountByYear.get(y) ?? 0, monthsMap: new Map() });
     const yEntry = yearMap.get(y);
     if (!yEntry.monthsMap.has(m)) {
-      yEntry.monthsMap.set(m, {
-        month: m,
-        monthName: MONTH_NAMES[m - 1],
-        totalCount: facetCountByMonth.get(`${y}-${m}`) ?? 0,
-        jobs: [],
-      });
+      yEntry.monthsMap.set(m, { month: m, monthName: MONTH_NAMES[m - 1], totalCount: facetCountByMonth.get(`${y}-${m}`) ?? 0, jobs: [] });
     }
     yEntry.monthsMap.get(m).jobs.push(job);
   }
@@ -356,6 +304,19 @@ async function getJobHistory(options, db = prisma) {
   const sort = String(options.sort || "newest").toLowerCase() === "oldest" ? "oldest" : "newest";
   const page = parsePositiveInt(options.page) || 1;
   const pageSize = Math.min(100, parsePositiveInt(options.pageSize) || 25);
+  const now = new Date();
+  const curYear = now.getUTCFullYear();
+  const curMonth = now.getUTCMonth() + 1;
+
+  const buildMeta = (total) => ({
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    sort,
+    isAdmin,
+    onlyDeleted: showDeleted,
+  });
 
   // Fast PostgreSQL path: uses SQL GROUP BY & FILTER for facets and stats without loading all rows.
   if (db && typeof db.$queryRawUnsafe === "function") {
@@ -370,11 +331,6 @@ async function getJobHistory(options, db = prisma) {
       year,
       month,
     });
-
-    const now = new Date();
-    const curYear = now.getUTCFullYear();
-    const curMonth = now.getUTCMonth() + 1;
-
     const authOnlyWhere = isAdmin
       ? "j.status IS DISTINCT FROM 'duplicate'"
       : "j.status IS DISTINCT FROM 'duplicate' AND ((j.visibility = 'GLOBAL' AND j.owner_user_id IS NULL) OR j.owner_user_id = $1::int OR (j.created_by_user_id = $1::int AND j.created_by_role = 'USER'))";
@@ -386,10 +342,7 @@ async function getJobHistory(options, db = prisma) {
     const deletedCountFilter = isAdmin
       ? "j.deleted_at IS NOT NULL"
       : "j.deleted_at IS NOT NULL AND ((j.owner_user_id = $1::int) OR (j.created_by_user_id = $1::int AND j.created_by_role = 'USER')) AND NOT (j.visibility = 'GLOBAL' AND COALESCE(j.created_by_role, 'ADMIN') <> 'USER')";
-
     const orderDir = sort === "oldest" ? "ASC" : "DESC";
-    const limitPlaceholder = `$${sqlCtx.paramsWithDate.length + 1}`;
-    const offsetPlaceholder = `$${sqlCtx.paramsWithDate.length + 2}`;
 
     const [facetRows, countRows, statsRows] = await Promise.all([
       db.$queryRawUnsafe(
@@ -439,7 +392,7 @@ async function getJobHistory(options, db = prisma) {
          LEFT JOIN companies c ON c.id = j.company_id
          WHERE ${sqlCtx.whereWithDate}
          ORDER BY COALESCE(j.created_at, j.scraped_at, now()) ${orderDir}, j.id ${orderDir}
-         LIMIT ${limitPlaceholder}::int OFFSET ${offsetPlaceholder}::int`,
+         LIMIT $${sqlCtx.paramsWithDate.length + 1}::int OFFSET $${sqlCtx.paramsWithDate.length + 2}::int`,
         ...sqlCtx.paramsWithDate,
         pageSize,
         (page - 1) * pageSize,
@@ -461,20 +414,11 @@ async function getJobHistory(options, db = prisma) {
 
     const pageIds = idRows.map((r) => BigInt(r.id));
     const pageRowsRaw = pageIds.length
-      ? await db.jobs.findMany({
-          where: { id: { in: pageIds } },
-          include: {
-            companies: { select: { name: true } },
-            job_sources: { select: { name: true, scope: true } },
-            owner: { select: { id: true, name: true, email: true } },
-            createdBy: { select: { id: true, name: true, email: true, role: true } },
-          },
-        })
+      ? await db.jobs.findMany({ where: { id: { in: pageIds } }, include: HISTORY_JOB_INCLUDE })
       : [];
 
     const byId = new Map(pageRowsRaw.map((r) => [String(r.id), r]));
-    const orderedRows = pageIds.map((id) => byId.get(String(id))).filter(Boolean);
-    const serialized = orderedRows.map((j) => serializeHistoryJob(j, actor, isAdmin));
+    const serialized = pageIds.map((id) => byId.get(String(id))).filter(Boolean).map((j) => serializeHistoryJob(j, actor, isAdmin));
     const facetsYears = buildYearMonthTreeFromFacets(facetRows, sort);
     const total = Number(countRows[0]?.total || 0);
     const statsRow = statsRows[0] || {};
@@ -484,9 +428,7 @@ async function getJobHistory(options, db = prisma) {
       grouped: groupSerializedJobs(serialized, facetsYears, sort),
       facets: {
         years: facetsYears,
-        owners: isAdmin
-          ? ownerRows.map((u) => ({ id: u.id, name: u.name, email: u.email, role: u.role }))
-          : [],
+        owners: isAdmin ? ownerRows.map((u) => ({ id: u.id, name: u.name, email: u.email, role: u.role })) : [],
       },
       stats: {
         totalActiveJobs: Number(statsRow.total_active || 0),
@@ -496,59 +438,35 @@ async function getJobHistory(options, db = prisma) {
         jobsThisYear: Number(statsRow.this_year || 0),
         deletedJobsCount: Number(statsRow.deleted_count || 0),
       },
-      meta: {
-        page,
-        pageSize,
-        total,
-        totalPages: Math.max(1, Math.ceil(total / pageSize)),
-        sort,
-        isAdmin,
-        onlyDeleted: showDeleted,
-      },
+      meta: buildMeta(total),
     };
   }
 
-  // Fallback path for in-memory Prisma mocks (tests) where $queryRawUnsafe is absent.
-  const baseWhere = {
-    status: { not: "duplicate" },
-    ...(isAdmin
-      ? {}
-      : {
-          OR: [
-            { visibility: VISIBILITY.GLOBAL, owner_user_id: null },
-            { owner_user_id: actor.id },
-            { created_by_user_id: actor.id, created_by_role: CREATOR_ROLE.USER },
-          ],
-        }),
-  };
-
+  // Fallback path for in-memory Prisma mocks where $queryRawUnsafe is absent.
   const allScoped = await db.jobs.findMany({
-    where: baseWhere,
-    include: {
-      companies: { select: { name: true } },
-      job_sources: { select: { name: true, scope: true } },
-      owner: { select: { id: true, name: true, email: true } },
-      createdBy: { select: { id: true, name: true, email: true, role: true } },
+    where: {
+      status: { not: "duplicate" },
+      ...(isAdmin ? {} : {
+        OR: [
+          { visibility: VISIBILITY.GLOBAL, owner_user_id: null },
+          { owner_user_id: actor.id },
+          { created_by_user_id: actor.id, created_by_role: CREATOR_ROLE.USER },
+        ],
+      }),
     },
+    include: HISTORY_JOB_INCLUDE,
   });
 
-  const now = new Date();
-  const curYear = now.getUTCFullYear();
-  const curMonth = now.getUTCMonth() + 1;
   const activeScoped = allScoped.filter(
     (j) =>
       j.deleted_at == null &&
-      (isAdmin ||
-        ((j.visibility || (j.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL)) === VISIBILITY.GLOBAL &&
-          j.owner_user_id == null) ||
-        Number(j.owner_user_id) === actor.id),
+      (isAdmin || (getJobVisibility(j) === VISIBILITY.GLOBAL && j.owner_user_id == null) || Number(j.owner_user_id) === actor.id),
   );
   const deletedScoped = allScoped.filter((j) => j.deleted_at != null && (isAdmin || canDeleteJob(actor, j)));
-
   const stats = {
     totalActiveJobs: activeScoped.length,
-    totalGlobalJobs: activeScoped.filter((j) => (j.visibility || (j.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL)) === VISIBILITY.GLOBAL).length,
-    totalPrivateJobs: activeScoped.filter((j) => (j.visibility || (j.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL)) === VISIBILITY.PRIVATE).length,
+    totalGlobalJobs: activeScoped.filter((j) => getJobVisibility(j) === VISIBILITY.GLOBAL).length,
+    totalPrivateJobs: activeScoped.filter((j) => getJobVisibility(j) === VISIBILITY.PRIVATE).length,
     jobsThisMonth: activeScoped.filter((j) => {
       const d = getCreationTimestamp(j);
       return d.getUTCFullYear() === curYear && d.getUTCMonth() + 1 === curMonth;
@@ -557,18 +475,12 @@ async function getJobHistory(options, db = prisma) {
     deletedJobsCount: deletedScoped.length,
   };
 
-  const pool = showDeleted ? deletedScoped : activeScoped;
   const searchLower = search.toLowerCase();
-
-  const filteredWithoutDate = pool.filter((j) => {
-    const vis = j.visibility || (j.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL);
-    if (visibility && vis !== visibility) return false;
+  const filteredWithoutDate = (showDeleted ? deletedScoped : activeScoped).filter((j) => {
+    if (visibility && getJobVisibility(j) !== visibility) return false;
     if (ownerId && Number(j.owner_user_id) !== ownerId && Number(j.created_by_user_id) !== ownerId) return false;
     if (sourceType && (j.source_type || "DISCOVERY") !== sourceType) return false;
-    if (searchLower) {
-      const hay = `${j.title || ""} ${j.companies?.name || j.company || ""} ${j.location || ""}`.toLowerCase();
-      if (!hay.includes(searchLower)) return false;
-    }
+    if (searchLower && !`${j.title || ""} ${j.companies?.name || j.company || ""} ${j.location || ""}`.toLowerCase().includes(searchLower)) return false;
     return true;
   });
 
@@ -589,15 +501,12 @@ async function getJobHistory(options, db = prisma) {
     if (year && d.getUTCFullYear() !== year) return false;
     if (month && d.getUTCMonth() + 1 !== month) return false;
     return true;
-  });
-
-  filteredWithDate.sort((a, b) => {
+  }).sort((a, b) => {
     const diff = getCreationTimestamp(a).getTime() - getCreationTimestamp(b).getTime();
     if (diff !== 0) return sort === "oldest" ? diff : -diff;
     return sort === "oldest" ? Number(a.id) - Number(b.id) : Number(b.id) - Number(a.id);
   });
 
-  const total = filteredWithDate.length;
   const skip = (page - 1) * pageSize;
   const pageItems = filteredWithDate.slice(skip, skip + pageSize).map((j) => serializeHistoryJob(j, actor, isAdmin));
 
@@ -605,7 +514,7 @@ async function getJobHistory(options, db = prisma) {
   if (isAdmin) {
     for (const j of activeScoped) {
       const candidate = j.owner || j.createdBy;
-      if (candidate && candidate.id && !ownersMap.has(candidate.id)) {
+      if (candidate?.id && !ownersMap.has(candidate.id)) {
         ownersMap.set(candidate.id, {
           id: candidate.id,
           name: candidate.name || candidate.email || `User #${candidate.id}`,
@@ -619,21 +528,32 @@ async function getJobHistory(options, db = prisma) {
   return {
     data: pageItems,
     grouped: groupSerializedJobs(pageItems, facetsYears, sort),
-    facets: {
-      years: facetsYears,
-      owners: [...ownersMap.values()],
-    },
+    facets: { years: facetsYears, owners: [...ownersMap.values()] },
     stats,
-    meta: {
-      page,
-      pageSize,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
-      sort,
-      isAdmin,
-      onlyDeleted: showDeleted,
-    },
+    meta: buildMeta(filteredWithDate.length),
   };
+}
+
+// ---------- Mutations & Audit Logs ----------
+
+function validateActorAndJobId(actor, jobId) {
+  if (!actor || !actor.id) throw new JobActionError(401, "Authentication required", "unauthorized");
+  const parsedId = parsePositiveInt(jobId);
+  if (!parsedId) throw new JobActionError(400, "Invalid job id", "invalid_job_id");
+  return parsedId;
+}
+
+async function loadJobForMutation(tx, parsedId, actor, { lock = false, forbiddenMessage, forbiddenCode }) {
+  if (lock && typeof tx.$queryRawUnsafe === "function") {
+    await tx.$queryRawUnsafe("SELECT id FROM jobs WHERE id = $1::bigint FOR UPDATE", BigInt(parsedId));
+  }
+  const existing = await tx.jobs.findUnique({
+    where: { id: BigInt(parsedId) },
+    include: { companies: { select: { name: true } } },
+  });
+  if (!existing) throw new JobActionError(404, "Job not found", "job_not_found");
+  if (!canDeleteJob(actor, existing)) throw new JobActionError(403, forbiddenMessage, forbiddenCode);
+  return existing;
 }
 
 async function writeDeletionAudit(tx, entry) {
@@ -648,12 +568,8 @@ async function writeDeletionAudit(tx, entry) {
 
 async function softDeleteJob({ jobId, actor, reason = null, deletionType = "SOFT_DELETE" }, db = prisma) {
   const parsedId = parsePositiveInt(jobId);
-  if (!parsedId) {
-    throw new JobActionError(400, "Invalid job id", "invalid_job_id");
-  }
-  if (!actor || !actor.id) {
-    throw new JobActionError(401, "Authentication required", "unauthorized");
-  }
+  if (!parsedId) throw new JobActionError(400, "Invalid job id", "invalid_job_id");
+  if (!actor || !actor.id) throw new JobActionError(401, "Authentication required", "unauthorized");
 
   const cleanReason = typeof reason === "string" && reason.trim() ? reason.trim().slice(0, 255) : null;
   const actorIsAdmin = isAdminRole(actor.role);
@@ -668,11 +584,9 @@ async function softDeleteJob({ jobId, actor, reason = null, deletionType = "SOFT
     if (!existing) {
       throw new JobActionError(404, "Job not found", "job_not_found");
     }
-
     if (existing.deleted_at != null) {
       throw new JobActionError(404, "Job not found or already deleted", "already_deleted");
     }
-
     if (!canDeleteJob(actor, existing)) {
       throw new JobActionError(
         403,
@@ -696,31 +610,21 @@ async function softDeleteJob({ jobId, actor, reason = null, deletionType = "SOFT
 
     const updated = await tx.jobs.updateMany({
       where: { id: existing.id, deleted_at: null },
-      data: {
-        deleted_at: now,
-        deleted_by: Number(actor.id),
-        deletion_reason: cleanReason,
-      },
+      data: { deleted_at: now, deleted_by: Number(actor.id), deletion_reason: cleanReason },
     });
-
     if (!updated || updated.count === 0) {
       throw new JobActionError(404, "Job not found or already deleted", "already_deleted");
     }
 
     // Soft-delete duplicate marker rows attached to this canonical job when authorized.
-    const dupWhere = {
-      canonical_job_id: existing.id,
-      id: { not: existing.id },
-      deleted_at: null,
-      ...(actorIsAdmin ? {} : { owner_user_id: Number(actor.id) }),
-    };
     await tx.jobs.updateMany({
-      where: dupWhere,
-      data: {
-        deleted_at: now,
-        deleted_by: Number(actor.id),
-        deletion_reason: cleanReason,
+      where: {
+        canonical_job_id: existing.id,
+        id: { not: existing.id },
+        deleted_at: null,
+        ...(actorIsAdmin ? {} : { owner_user_id: Number(actor.id) }),
       },
+      data: { deleted_at: now, deleted_by: Number(actor.id), deletion_reason: cleanReason },
     });
 
     // If a private job owned by a user is deleted by that owner, soft-delete their linked trackedJob too
@@ -734,37 +638,27 @@ async function softDeleteJob({ jobId, actor, reason = null, deletionType = "SOFT
       typeof tx.trackedJob.updateMany === "function"
     ) {
       await tx.trackedJob.updateMany({
-        where: {
-          userId: Number(existing.owner_user_id),
-          engineJobId: existing.id,
-          deletedAt: null,
-        },
-        data: {
-          deletedAt: now,
-          deletedBy: Number(actor.id),
-          deletionReason: cleanReason,
-        },
+        where: { userId: Number(existing.owner_user_id), engineJobId: existing.id, deletedAt: null },
+        data: { deletedAt: now, deletedBy: Number(actor.id), deletionReason: cleanReason },
       });
     }
 
-    await writeDeletionAudit(tx, {
-      jobId: existing.id,
-      trackedJobId: null,
-      deletedByUserId: Number(actor.id),
-      deletedByRole: actorIsAdmin ? "ADMIN" : "USER",
-      deletionType,
-      jobVisibility: existing.visibility || (existing.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL),
-      jobOwnerUserId: existing.owner_user_id ?? null,
-      jobTitle: existing.title ? String(existing.title).slice(0, 255) : null,
-      companyName: existing.companies?.name ? String(existing.companies.name).slice(0, 255) : null,
-      reason: cleanReason,
-      deletedAt: now,
-    });
+    const actorRoleLabel = actorIsAdmin ? "ADMIN" : "USER";
+    await writeDeletionAudit(
+      tx,
+      buildDeletionAuditPayload(existing, {
+        deletedByUserId: Number(actor.id),
+        deletedByRole: actorRoleLabel,
+        deletionType,
+        reason: cleanReason,
+        deletedAt: now,
+      }),
+    );
 
     await logSystemActivity(
       {
         actorUserId: Number(actor.id),
-        actorRole: actorIsAdmin ? "ADMIN" : "USER",
+        actorRole: actorRoleLabel,
         action: "job_soft_deleted",
         targetType: "job",
         targetId: String(existing.id),
@@ -777,7 +671,7 @@ async function softDeleteJob({ jobId, actor, reason = null, deletionType = "SOFT
       id: Number(existing.id),
       title: existing.title,
       company: existing.companies?.name || null,
-      visibility: existing.visibility || (existing.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL),
+      visibility: getJobVisibility(existing),
       deletedAt: now.toISOString(),
       softDeleted: true,
     };
@@ -795,14 +689,9 @@ async function bulkSoftDeleteJobs({ ids, actor, reason = null }, db = prisma) {
 
   const deleted = [];
   const failed = [];
-
   for (const id of uniqueIds) {
     try {
-      const res = await softDeleteJob(
-        { jobId: id, actor, reason, deletionType: "BULK_SOFT_DELETE" },
-        db,
-      );
-      deleted.push(res);
+      deleted.push(await softDeleteJob({ jobId: id, actor, reason, deletionType: "BULK_SOFT_DELETE" }, db));
     } catch (err) {
       failed.push({
         id,
@@ -816,44 +705,21 @@ async function bulkSoftDeleteJobs({ ids, actor, reason = null }, db = prisma) {
   return {
     deleted,
     failed,
-    summary: {
-      requestedCount: uniqueIds.length,
-      deletedCount: deleted.length,
-      failedCount: failed.length,
-    },
+    summary: { requestedCount: uniqueIds.length, deletedCount: deleted.length, failedCount: failed.length },
   };
 }
 
 async function restoreSoftDeletedJob({ jobId, actor }, db = prisma) {
-  if (!actor || !actor.id) {
-    throw new JobActionError(401, "Authentication required", "unauthorized");
-  }
-  const parsedId = parsePositiveInt(jobId);
-  if (!parsedId) {
-    throw new JobActionError(400, "Invalid job id", "invalid_job_id");
-  }
+  const parsedId = validateActorAndJobId(actor, jobId);
   const actorIsAdmin = isAdminRole(actor.role);
 
   return runInTx(db, async (tx) => {
-    if (typeof tx.$queryRawUnsafe === "function") {
-      await tx.$queryRawUnsafe("SELECT id FROM jobs WHERE id = $1::bigint FOR UPDATE", BigInt(parsedId));
-    }
-
-    const existing = await tx.jobs.findUnique({
-      where: { id: BigInt(parsedId) },
-      include: { companies: { select: { name: true } } },
+    const existing = await loadJobForMutation(tx, parsedId, actor, {
+      lock: true,
+      forbiddenMessage: "You do not have permission to restore this job",
+      forbiddenCode: "forbidden_job_restore",
     });
 
-    if (!existing) {
-      throw new JobActionError(404, "Job not found", "job_not_found");
-    }
-    if (!canDeleteJob(actor, existing)) {
-      throw new JobActionError(
-        403,
-        "You do not have permission to restore this job",
-        "forbidden_job_restore",
-      );
-    }
     if (existing.deleted_at == null) {
       throw new JobActionError(409, "Job is already active", "job_not_deleted");
     }
@@ -870,60 +736,36 @@ async function restoreSoftDeletedJob({ jobId, actor }, db = prisma) {
         select: { id: true },
       });
       if (conflict) {
-        throw new JobActionError(
-          409,
-          "An active job with the same external source ID already exists.",
-          "restore_conflict",
-        );
+        throw new JobActionError(409, "An active job with the same external source ID already exists.", "restore_conflict");
       }
     }
 
     const restoredRows = await tx.jobs.updateMany({
       where: { id: existing.id, deleted_at: { not: null } },
-      data: {
-        deleted_at: null,
-        deleted_by: null,
-        deletion_reason: null,
-      },
+      data: { deleted_at: null, deleted_by: null, deletion_reason: null },
     });
     if (!restoredRows || restoredRows.count === 0) {
       throw new JobActionError(409, "Job is already active", "job_not_deleted");
     }
 
-    if (
-      existing.visibility === VISIBILITY.PRIVATE &&
-      existing.owner_user_id != null &&
-      tx.trackedJob &&
-      typeof tx.trackedJob.updateMany === "function"
-    ) {
+    if (existing.visibility === VISIBILITY.PRIVATE && existing.owner_user_id != null && typeof tx.trackedJob?.updateMany === "function") {
       await tx.trackedJob.updateMany({
-        where: {
-          userId: Number(existing.owner_user_id),
-          engineJobId: existing.id,
-          deletedAt: { not: null },
-        },
-        data: {
-          deletedAt: null,
-          deletedBy: null,
-          deletionReason: null,
-        },
+        where: { userId: Number(existing.owner_user_id), engineJobId: existing.id, deletedAt: { not: null } },
+        data: { deletedAt: null, deletedBy: null, deletionReason: null },
       });
     }
 
     const actorRoleLabel = actorIsAdmin ? "ADMIN" : "USER";
-    await writeDeletionAudit(tx, {
-      jobId: existing.id,
-      trackedJobId: null,
-      deletedByUserId: Number(actor.id),
-      deletedByRole: actorRoleLabel,
-      deletionType: "RESTORE",
-      jobVisibility: existing.visibility || (existing.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL),
-      jobOwnerUserId: existing.owner_user_id ?? null,
-      jobTitle: existing.title ? String(existing.title).slice(0, 255) : null,
-      companyName: existing.companies?.name ? String(existing.companies.name).slice(0, 255) : null,
-      reason: actorIsAdmin ? "Restored by administrator" : "Restored by owner",
-      deletedAt: new Date(),
-    });
+    await writeDeletionAudit(
+      tx,
+      buildDeletionAuditPayload(existing, {
+        deletedByUserId: Number(actor.id),
+        deletedByRole: actorRoleLabel,
+        deletionType: "RESTORE",
+        reason: actorIsAdmin ? "Restored by administrator" : "Restored by owner",
+        deletedAt: new Date(),
+      }),
+    );
 
     await logSystemActivity(
       {
@@ -937,11 +779,7 @@ async function restoreSoftDeletedJob({ jobId, actor }, db = prisma) {
       tx,
     );
 
-    return {
-      id: Number(existing.id),
-      title: existing.title,
-      restored: true,
-    };
+    return { id: Number(existing.id), title: existing.title, restored: true };
   });
 }
 
@@ -988,9 +826,7 @@ async function hardDeleteJobRecords(
       if (busyApps.length > 0) {
         const busySet = new Set(busyApps.map((a) => String(a.job_id)));
         eligibleRecords = eligibleRecords.filter((r) => !busySet.has(String(r.id)));
-        if (eligibleRecords.length === 0) {
-          return { deletedJobs: 0, deletedTrackedJobs: 0 };
-        }
+        if (eligibleRecords.length === 0) return { deletedJobs: 0, deletedTrackedJobs: 0 };
       }
     }
   }
@@ -1005,9 +841,7 @@ async function hardDeleteJobRecords(
     deleted_at: cutoffDate ? { not: null, lte: cutoffDate } : { not: null },
     ...(!isSystemCleanup && actor && !actorIsAdmin ? { owner_user_id: Number(actor.id) } : {}),
   };
-  const dupesRaw = typeof tx.jobs.findMany === "function"
-    ? await tx.jobs.findMany({ where: dupWhere, select: { id: true } })
-    : [];
+  const dupesRaw = typeof tx.jobs.findMany === "function" ? await tx.jobs.findMany({ where: dupWhere, select: { id: true } }) : [];
   const dupes = dupesRaw.filter((d) => !targetIdSet.has(String(d.id)));
   const allJobIds = [...new Set([...targetIds, ...dupes.map((d) => d.id)])];
 
@@ -1050,10 +884,7 @@ async function hardDeleteJobRecords(
       }
     }
     if (typeof tx.trackedJob.updateMany === "function") {
-      await tx.trackedJob.updateMany({
-        where: { engineJobId: { in: deletedAllIds } },
-        data: { engineJobId: null },
-      });
+      await tx.trackedJob.updateMany({ where: { engineJobId: { in: deletedAllIds } }, data: { engineJobId: null } });
     }
   }
 
@@ -1070,19 +901,15 @@ async function hardDeleteJobRecords(
 
     const auditEntries = deletedPrimaryRecords
       .filter((r) => r.status !== "duplicate")
-      .map((rec) => ({
-        jobId: rec.id,
-        trackedJobId: null,
-        deletedByUserId: actorUserId,
-        deletedByRole: actorRoleLabel,
-        deletionType,
-        jobVisibility: rec.visibility || (rec.owner_user_id ? VISIBILITY.PRIVATE : VISIBILITY.GLOBAL),
-        jobOwnerUserId: rec.owner_user_id ?? null,
-        jobTitle: rec.title ? String(rec.title).slice(0, 255) : null,
-        companyName: rec.companies?.name ? String(rec.companies.name).slice(0, 255) : null,
-        reason: cleanReason,
-        deletedAt: now,
-      }));
+      .map((rec) =>
+        buildDeletionAuditPayload(rec, {
+          deletedByUserId: actorUserId,
+          deletedByRole: actorRoleLabel,
+          deletionType,
+          reason: cleanReason,
+          deletedAt: now,
+        }),
+      );
 
     if (auditEntries.length > 0) {
       if (tx?.jobDeletionLog && typeof tx.jobDeletionLog.createMany === "function") {
@@ -1092,9 +919,7 @@ async function hardDeleteJobRecords(
           console.warn("[jobHistory] batch deletion audit log skipped:", err?.message);
         }
       } else {
-        for (const entry of auditEntries) {
-          await writeDeletionAudit(tx, entry);
-        }
+        for (const entry of auditEntries) await writeDeletionAudit(tx, entry);
       }
     }
 
@@ -1119,40 +944,17 @@ async function hardDeleteJobRecords(
 }
 
 async function permanentlyDeleteJob({ jobId, actor }, db = prisma) {
-  if (!actor || !actor.id) {
-    throw new JobActionError(401, "Authentication required", "unauthorized");
-  }
-  const parsedId = parsePositiveInt(jobId);
-  if (!parsedId) {
-    throw new JobActionError(400, "Invalid job id", "invalid_job_id");
-  }
+  const parsedId = validateActorAndJobId(actor, jobId);
 
   return runInTx(db, async (tx) => {
-    if (typeof tx.$queryRawUnsafe === "function") {
-      await tx.$queryRawUnsafe("SELECT id FROM jobs WHERE id = $1::bigint FOR UPDATE", BigInt(parsedId));
-    }
-
-    const existing = await tx.jobs.findUnique({
-      where: { id: BigInt(parsedId) },
-      include: { companies: { select: { name: true } } },
+    const existing = await loadJobForMutation(tx, parsedId, actor, {
+      lock: true,
+      forbiddenMessage: "You do not have permission to permanently delete this job",
+      forbiddenCode: "forbidden_job_permanent_delete",
     });
 
-    if (!existing) {
-      throw new JobActionError(404, "Job not found", "job_not_found");
-    }
-    if (!canDeleteJob(actor, existing)) {
-      throw new JobActionError(
-        403,
-        "You do not have permission to permanently delete this job",
-        "forbidden_job_permanent_delete",
-      );
-    }
     if (existing.deleted_at == null) {
-      throw new JobActionError(
-        409,
-        "Job must be soft-deleted before permanent deletion",
-        "job_not_deleted",
-      );
+      throw new JobActionError(409, "Job must be soft-deleted before permanent deletion", "job_not_deleted");
     }
 
     const result = await hardDeleteJobRecords(tx, [existing], {
@@ -1161,16 +963,9 @@ async function permanentlyDeleteJob({ jobId, actor }, db = prisma) {
       deletionType: "PERMANENT_DELETE",
       isSystemCleanup: false,
     });
+    if (result.deletedJobs === 0) throw new JobActionError(404, "Job not found or already deleted", "job_not_found");
 
-    if (result.deletedJobs === 0) {
-      throw new JobActionError(404, "Job not found or already deleted", "job_not_found");
-    }
-
-    return {
-      id: Number(existing.id),
-      title: existing.title,
-      permanentlyDeleted: true,
-    };
+    return { id: Number(existing.id), title: existing.title, permanentlyDeleted: true };
   });
 }
 
@@ -1184,9 +979,7 @@ async function getDeletionAuditLogs({ page = 1, pageSize = 25 }, db = prisma) {
   const [total, rows] = await Promise.all([
     db.jobDeletionLog.count(),
     db.jobDeletionLog.findMany({
-      include: {
-        deletedBy: { select: { id: true, name: true, email: true, role: true } },
-      },
+      include: { deletedBy: { select: { id: true, name: true, email: true, role: true } } },
       orderBy: { deletedAt: "desc" },
       skip: (p - 1) * ps,
       take: ps,
@@ -1211,12 +1004,7 @@ async function getDeletionAuditLogs({ page = 1, pageSize = 25 }, db = prisma) {
       reason: r.reason || null,
       deletedAt: r.deletedAt ? new Date(r.deletedAt).toISOString() : null,
     })),
-    meta: {
-      page: p,
-      pageSize: ps,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / ps)),
-    },
+    meta: { page: p, pageSize: ps, total, totalPages: Math.max(1, Math.ceil(total / ps)) },
   };
 }
 

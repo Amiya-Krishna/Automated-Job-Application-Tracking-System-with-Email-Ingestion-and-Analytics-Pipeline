@@ -2,16 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import api from "../api";
 import ConfirmDialog from "./ConfirmDialog";
+import { formatDate as fmtDate } from "../utils/dates";
 
 const PAGE_SIZE = 50;
 const card = "rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-sm";
 const field = "rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500 focus:ring-4 focus:ring-cyan-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
-
-const fmtDate = (v) => {
-  if (!v) return "—";
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString();
-};
 
 function StatusBadge({ status }) {
   const blocked = status === "BLOCKED";

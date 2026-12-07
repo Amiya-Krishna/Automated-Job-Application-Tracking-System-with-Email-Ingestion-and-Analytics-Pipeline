@@ -4,6 +4,7 @@ import toast from "react-hot-toast";
 import AppShell from "../components/AppShell";
 import { EmptyState, ErrorState, LoadingSkeleton } from "../components/StateViews";
 import { activateResume, deleteResume, downloadExport, downloadOriginalFile, listResumes, listVersions, uploadResume } from "../services/resumeApi";
+import { formatDate as fmtDate } from "../utils/dates";
 
 const card = "rounded-[28px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm";
 const STATUS_STYLE = {
@@ -12,7 +13,6 @@ const STATUS_STYLE = {
   rejected: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
 };
 const TYPE_LABEL = { pdf: "PDF", docx: "DOCX", text: "Profile text" };
-const fmtDate = (d) => (d ? new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—");
 const provenance = (v) => (v.aiUsed ? `AI-assisted · ${v.aiProvider || "provider"}` : "Reorder-only");
 
 function ResumeVersions() {

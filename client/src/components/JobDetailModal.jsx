@@ -4,16 +4,7 @@ import api from "../api";
 import toast from "react-hot-toast";
 import { formatApplicationDeadline } from "../utils/dates";
 import { safeWebUrl } from "../utils/links";
-
-const APPLICATION_STATUSES = [
-  "Interested",
-  "Applied",
-  "Interview Scheduled",
-  "Assessment",
-  "Offer Received",
-  "Rejected",
-  "Withdrawn",
-];
+import { TRACKED_STATUSES as APPLICATION_STATUSES } from "../utils/constants";
 
 const NOTE_CATEGORIES = [
   { value: "interest", label: "Why interested" },

@@ -126,15 +126,5 @@ export async function downloadExport(id, format) {
     }
     throw toApiError(err, "Export failed.");
   }
-  const cd = res.headers["content-disposition"] || "";
-  const filename = /filename="([^"]+)"/.exec(cd)?.[1] || `resume.${format}`;
-  const url = URL.createObjectURL(res.data);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  return filename;
+  return saveResponseBlob(res, `resume.${format}`);
 }

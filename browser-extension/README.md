@@ -42,7 +42,7 @@ The API origin is configured in `config.js` and the manifest host permissions.
 
 ### Dashboard
 
-The extension exposes dashboard views for matched jobs, applications, analytics, profile, sources, companies, Gmail scan and resumes.
+The extension exposes dashboard views for matched jobs, saved jobs, applications, reminders, analytics, profile, sources, companies, Gmail sync/opportunities and resumes (with role capabilities synced from `GET /api/auth/capabilities`).
 
 ## Extraction strategy
 
@@ -83,6 +83,6 @@ npm ci
 npm test
 ```
 
-The documented verification run contains **92 extension tests**.
+The verified suite contains **99 extension tests**.
 
 See [`docs/08`](../docs/08_Browser_Extension_Status_and_Hardening.md) for the detailed hardening and verification notes.

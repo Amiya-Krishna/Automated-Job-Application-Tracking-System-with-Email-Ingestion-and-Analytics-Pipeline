@@ -1,11 +1,12 @@
-import { DEFAULT_API_BASE_URL, DEFAULT_WEB_APP_URL } from "./config.js";
+import {
+  DEFAULT_API_BASE_URL,
+  formatDate,
+  getApiBaseUrl,
+  getWebAppUrl,
+  STATUS_OPTIONS,
+} from "./config.js";
 import { createResumeManager } from "./resume-manager.js";
 import { createResumeApi } from "./resume-api.js";
-
-async function getApiBaseUrl() {
-  const { apiBaseUrl } = await chrome.storage.local.get("apiBaseUrl");
-  return (apiBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, "");
-}
 
 // Gmail routes require the same auth token the popup uses for /api/jobs.
 async function apiAuth(path, options = {}) {
@@ -76,11 +77,27 @@ function cell(tag, className, text) {
   return n;
 }
 
-function formatDate(value) {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+function makeTrackButton(jobId, errorEl) {
+  const trackBtn = document.createElement("button");
+  trackBtn.type = "button";
+  trackBtn.className = "ghost-btn";
+  trackBtn.textContent = "+ Track";
+  trackBtn.addEventListener("click", async () => {
+    trackBtn.disabled = true;
+    trackBtn.textContent = "Tracking...";
+    try {
+      await apiAuth(`/jobs/track/${jobId}`, {
+        method: "POST",
+        body: JSON.stringify({ status: "Interested" }),
+      });
+      trackBtn.textContent = "Tracked ✓";
+    } catch (err) {
+      trackBtn.disabled = false;
+      trackBtn.textContent = "+ Track";
+      setError(errorEl, err);
+    }
+  });
+  return trackBtn;
 }
 
 function confirmDialog(message) {
@@ -305,27 +322,7 @@ async function loadMatchedJobs() {
       actions.appendChild(saveBtn);
 
       if (!job.trackedJob) {
-        const trackBtn = document.createElement("button");
-        trackBtn.className = "ghost-btn";
-        trackBtn.type = "button";
-        trackBtn.textContent = "+ Track";
-        trackBtn.addEventListener("click", async () => {
-          trackBtn.disabled = true;
-          trackBtn.textContent = "Tracking...";
-          try {
-            await apiAuth(`/jobs/track/${job.id}`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ status: "Interested" }),
-            });
-            trackBtn.textContent = "Tracked ✓";
-          } catch (err) {
-            trackBtn.disabled = false;
-            trackBtn.textContent = "+ Track";
-            setError(matchedError, err);
-          }
-        });
-        actions.appendChild(trackBtn);
+        actions.appendChild(makeTrackButton(job.id, matchedError));
       }
 
       const applyBtn = document.createElement("button");
@@ -422,25 +419,7 @@ async function loadSavedJobs() {
       if (link) actions.appendChild(link);
 
       if (!item.trackedJob) {
-        const trackBtn = document.createElement("button");
-        trackBtn.type = "button";
-        trackBtn.className = "ghost-btn";
-        trackBtn.textContent = "+ Track";
-        trackBtn.addEventListener("click", async () => {
-          trackBtn.disabled = true;
-          try {
-            await apiAuth(`/jobs/track/${item.jobId || item.id}`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ status: "Interested" }),
-            });
-            trackBtn.textContent = "Tracked ✓";
-          } catch (err) {
-            trackBtn.disabled = false;
-            setError(savedError, err);
-          }
-        });
-        actions.appendChild(trackBtn);
+        actions.appendChild(makeTrackButton(item.jobId || item.id, savedError));
       }
 
       const removeBtn = document.createElement("button");
@@ -487,16 +466,6 @@ function appStatusClass(status) {
   if (key === "interested" || key === "wishlist") return "badge-wishlist";
   return "badge-applied";
 }
-
-const STATUS_OPTIONS = [
-  "Interested",
-  "Applied",
-  "Interview Scheduled",
-  "Assessment",
-  "Offer Received",
-  "Rejected",
-  "Withdrawn",
-];
 
 async function loadApplications() {
   if (isAdminAccount()) return;
@@ -977,6 +946,33 @@ profileForm.addEventListener("submit", async (e) => {
 // ============================================================
 // EMAIL (GMAIL)
 // ============================================================
+// Common ATS/job-board senders whose display name isn't the actual
+// hiring company — for these we fall back to the sender's domain instead.
+const GENERIC_SENDER_NAMES = [
+  "linkedin", "indeed", "glassdoor", "greenhouse", "lever", "workday",
+  "myworkday", "smartrecruiters", "icims", "ashby", "notifications",
+  "no-reply", "noreply", "careers", "recruiting", "talent",
+];
+
+// Best-effort guess of the hiring company from a Gmail "From" header, e.g.
+// `"Acme Careers" <no-reply@acme.com>` -> "Acme Careers" (or "Acme" from
+// the domain if the display name is a generic ATS/platform name).
+function guessCompanyFromEmail(fromHeader) {
+  if (!fromHeader) return "";
+  const match = fromHeader.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+  const displayName = (match ? match[1] : "").trim();
+  const email = (match ? match[2] : fromHeader).trim();
+  if (displayName && !GENERIC_SENDER_NAMES.some((g) => displayName.toLowerCase().includes(g))) {
+    return displayName;
+  }
+  const domainRoot = (email.split("@")[1] || "")
+    .replace(/^(mail|careers|jobs|hr|talent|notifications|no-?reply)\./i, "")
+    .split(".")[0];
+  return domainRoot
+    ? domainRoot.split(/[\s._-]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ")
+    : displayName;
+}
+
 const gmailStatusBadge = document.getElementById("gmailStatusBadge");
 const gmailConnectBtn = document.getElementById("gmailConnectBtn");
 const gmailDisconnectBtn = document.getElementById("gmailDisconnectBtn");
@@ -988,50 +984,28 @@ const emailError = document.getElementById("emailError");
 
 async function loadGmailStatus() {
   emailError.textContent = "";
-
-  // Loading state
   gmailStatusBadge.textContent = "Checking...";
   gmailStatusBadge.className = "badge badge-new";
-
   gmailConnectBtn.textContent = "Checking...";
   gmailConnectBtn.disabled = true;
   gmailConnectBtn.classList.remove("is-connected");
-
   gmailDisconnectBtn.disabled = true;
 
   try {
     const result = await apiAuth("/gmail/status");
-
-    if (result.connected) {
-      // Connected state
-      gmailStatusBadge.textContent = "Connected";
-      gmailStatusBadge.className = "badge badge-connected";
-
-      gmailConnectBtn.textContent = "Gmail Connected";
-      gmailConnectBtn.disabled = true;
-      gmailConnectBtn.classList.add("is-connected");
-
-      gmailDisconnectBtn.disabled = false;
-    } else {
-      // Not connected state
-      gmailStatusBadge.textContent = "Not connected";
-      gmailStatusBadge.className = "badge badge-disconnected";
-
-      gmailConnectBtn.textContent = "Connect Gmail";
-      gmailConnectBtn.disabled = false;
-      gmailConnectBtn.classList.remove("is-connected");
-
-      gmailDisconnectBtn.disabled = true;
-    }
+    const connected = Boolean(result.connected);
+    gmailStatusBadge.textContent = connected ? "Connected" : "Not connected";
+    gmailStatusBadge.className = `badge ${connected ? "badge-connected" : "badge-disconnected"}`;
+    gmailConnectBtn.textContent = connected ? "Gmail Connected" : "Connect Gmail";
+    gmailConnectBtn.disabled = connected;
+    gmailConnectBtn.classList.toggle("is-connected", connected);
+    gmailDisconnectBtn.disabled = !connected;
   } catch (err) {
     gmailStatusBadge.textContent = "Unknown";
-
     gmailConnectBtn.textContent = "Connect Gmail";
     gmailConnectBtn.disabled = false;
     gmailConnectBtn.classList.remove("is-connected");
-
     gmailDisconnectBtn.disabled = true;
-
     setError(emailError, err, loadGmailStatus);
   }
 }
@@ -1059,7 +1033,10 @@ gmailConnectBtn.addEventListener("click", async () => {
   try {
     const result = await chrome.runtime.sendMessage({ type: "GMAIL_CONNECT" });
     if (!result?.ok) {
-      throw Object.assign(new Error(result?.error || "Couldn't reach TrackTrail."), { code: result?.code || null, retryAfterSeconds: result?.retryAfterSeconds || null });
+      throw Object.assign(new Error(result?.error || "Couldn't reach TrackTrail."), {
+        code: result?.code || null,
+        retryAfterSeconds: result?.retryAfterSeconds || null,
+      });
     }
   } catch (err) {
     setError(emailError, err);
@@ -1071,61 +1048,18 @@ gmailConnectBtn.addEventListener("click", async () => {
 gmailDisconnectBtn.addEventListener("click", async () => {
   emailError.textContent = "";
   gmailDisconnectBtn.disabled = true;
-
   try {
     await apiAuth("/gmail/disconnect", { method: "POST" });
-
     emailList.innerHTML = "";
     emailEmpty.classList.add("hidden");
-
-    await loadGmailStatus();
   } catch (err) {
     setError(emailError, err);
+  } finally {
     await loadGmailStatus();
   }
 });
 
 gmailRefreshStatusBtn.addEventListener("click", loadGmailStatus);
-
-// Common ATS/job-board senders whose display name isn't the actual
-// hiring company — for these we fall back to the sender's domain instead.
-const GENERIC_SENDER_NAMES = [
-  "linkedin", "indeed", "glassdoor", "greenhouse", "lever", "workday",
-  "myworkday", "smartrecruiters", "icims", "ashby", "notifications",
-  "no-reply", "noreply", "careers", "recruiting", "talent",
-];
-
-function titleCase(str) {
-  return str
-    .split(/[\s._-]+/)
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ");
-}
-
-// Best-effort guess of the hiring company from a Gmail "From" header, e.g.
-// `"Acme Careers" <no-reply@acme.com>` -> "Acme Careers" (or "Acme" from
-// the domain if the display name is a generic ATS/platform name).
-function guessCompanyFromEmail(fromHeader) {
-  if (!fromHeader) return "";
-
-  const match = fromHeader.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
-  const displayName = (match ? match[1] : "").trim();
-  const email = (match ? match[2] : fromHeader).trim();
-
-  const isGeneric =
-    !displayName ||
-    GENERIC_SENDER_NAMES.some((g) => displayName.toLowerCase().includes(g));
-
-  if (!isGeneric) return displayName;
-
-  const domain = email.split("@")[1] || "";
-  const domainRoot = domain
-    .replace(/^(mail|careers|jobs|hr|talent|notifications|no-?reply)\./i, "")
-    .split(".")[0];
-
-  return domainRoot ? titleCase(domainRoot) : displayName;
-}
 
 gmailScanBtn.addEventListener("click", async () => {
   emailError.textContent = "";
@@ -1140,10 +1074,10 @@ gmailScanBtn.addEventListener("click", async () => {
     const messages = result.applicationUpdates || result.messages || [];
 
     if (result.stats) {
-      const summary = document.createElement("div");
-      summary.className = "hint";
-      summary.textContent = result.message || `Scanned ${result.stats.emailsScanned ?? result.stats.scanned ?? messages.length} emails · ${opportunities.length} opportunities · ${messages.length} status updates`;
-      emailList.appendChild(summary);
+      const summaryText =
+        result.message ||
+        `Scanned ${result.stats.emailsScanned ?? result.stats.scanned ?? messages.length} emails · ${opportunities.length} opportunities · ${messages.length} status updates`;
+      emailList.appendChild(cell("div", "hint", summaryText));
     }
 
     if (opportunities.length === 0 && messages.length === 0) {
@@ -1154,29 +1088,26 @@ gmailScanBtn.addEventListener("click", async () => {
     for (const opp of opportunities) {
       const card = document.createElement("div");
       card.className = "dcard";
+      card.appendChild(cell("div", "dcard-title", `${opp.title} — ${opp.company}`));
 
-      const title = document.createElement("div");
-      title.className = "dcard-title";
-      title.textContent = `${opp.title} — ${opp.company}`;
+      const metaText = [opp.location || opp.workArrangement, opp.employmentType, opp.compensation, opp.sourceName].filter(Boolean).join(" · ");
+      if (metaText) card.appendChild(cell("div", "emailCard-meta", metaText));
 
-      const meta = document.createElement("div");
-      meta.className = "emailCard-meta";
-      meta.textContent = [opp.location || opp.workArrangement, opp.employmentType, opp.compensation, opp.sourceName].filter(Boolean).join(" · ");
+      if (Array.isArray(opp.skills) && opp.skills.length) {
+        card.appendChild(cell("div", "emailCard-snippet", `Skills: ${opp.skills.slice(0, 3).join(" · ")}`));
+      }
 
       const row = document.createElement("div");
       row.className = "emailCard-import";
-
-      if (opp.applyUrl || opp.originalUrl) {
+      const safeHref = opp.applyUrl || opp.originalUrl;
+      if (isWebUrl(safeHref)) {
         const applyLink = document.createElement("a");
-        const safeHref = opp.applyUrl || opp.originalUrl;
-        if (/^https?:\/\//i.test(safeHref)) {
-          applyLink.href = safeHref;
-          applyLink.target = "_blank";
-          applyLink.rel = "noopener noreferrer";
-          applyLink.textContent = "Apply Now ↗";
-          applyLink.className = "hint";
-          row.appendChild(applyLink);
-        }
+        applyLink.href = safeHref;
+        applyLink.target = "_blank";
+        applyLink.rel = "noopener noreferrer";
+        applyLink.textContent = "Apply Now ↗";
+        applyLink.className = "hint";
+        row.appendChild(applyLink);
       }
 
       const saveBtn = document.createElement("button");
@@ -1196,15 +1127,6 @@ gmailScanBtn.addEventListener("click", async () => {
         }
       });
       row.appendChild(saveBtn);
-
-      card.appendChild(title);
-      if (meta.textContent) card.appendChild(meta);
-      if (Array.isArray(opp.skills) && opp.skills.length) {
-        const sk = document.createElement("div");
-        sk.className = "emailCard-snippet";
-        sk.textContent = `Skills: ${opp.skills.slice(0, 3).join(" · ")}`;
-        card.appendChild(sk);
-      }
       card.appendChild(row);
       emailList.appendChild(card);
     }
@@ -1212,22 +1134,12 @@ gmailScanBtn.addEventListener("click", async () => {
     for (const msg of messages) {
       const card = document.createElement("div");
       card.className = "dcard";
-
-      const title = document.createElement("div");
-      title.className = "dcard-title";
-      title.textContent = msg.subject || "(no subject)";
-
-      const meta = document.createElement("div");
-      meta.className = "emailCard-meta";
-      meta.textContent = [msg.from, msg.date, msg.contactEmail && `Contact: ${msg.contactEmail}`].filter(Boolean).join(" · ");
-
-      const snippet = document.createElement("div");
-      snippet.className = "emailCard-snippet";
-      snippet.textContent = msg.snippet || "";
+      card.appendChild(cell("div", "dcard-title", msg.subject || "(no subject)"));
+      card.appendChild(cell("div", "emailCard-meta", [msg.from, msg.date, msg.contactEmail && `Contact: ${msg.contactEmail}`].filter(Boolean).join(" · ")));
+      if (msg.snippet) card.appendChild(cell("div", "emailCard-snippet", msg.snippet));
 
       const importRow = document.createElement("div");
       importRow.className = "emailCard-import";
-
       const companyInput = document.createElement("input");
       companyInput.type = "text";
       companyInput.placeholder = "Company name to save as...";
@@ -1268,12 +1180,7 @@ gmailScanBtn.addEventListener("click", async () => {
         }
       });
 
-      importRow.appendChild(companyInput);
-      importRow.appendChild(importBtn);
-
-      card.appendChild(title);
-      card.appendChild(meta);
-      if (msg.snippet) card.appendChild(snippet);
+      importRow.append(companyInput, importBtn);
       card.appendChild(importRow);
       emailList.appendChild(card);
     }
@@ -1344,8 +1251,8 @@ const resumeManager = createResumeManager({
   saveBlob,
   confirmFn: confirmDialog,
   openWeb: async (path) => {
-    const { webAppUrl } = await chrome.storage.local.get("webAppUrl");
-    window.open(`${(webAppUrl || DEFAULT_WEB_APP_URL).replace(/\/+$/, "")}${path}`, "_blank", "noopener");
+    const base = await getWebAppUrl();
+    window.open(`${base}${path}`, "_blank", "noopener");
   },
   api: resumeApi,
 });
