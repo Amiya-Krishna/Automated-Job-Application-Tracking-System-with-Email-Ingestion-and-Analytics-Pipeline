@@ -16,7 +16,7 @@ It combines job capture, multi-source discovery, de-duplication, explainable mat
 | Database | PostgreSQL + Prisma 5 |
 | Async processing | Redis + BullMQ, separate worker process |
 | Web | React 19 + Vite + Tailwind |
-| Mobile | Expo 57 / React Native 0.86 / TypeScript |
+| Mobile | Expo 58 / React Native 0.88 / TypeScript |
 | Browser extension | Chrome Manifest V3 |
 | Browser automation | Playwright |
 | Matching | TF-IDF + weighted skill overlap; deterministic and explainable |
@@ -346,7 +346,7 @@ The migration chain is intended to be deployable with:
 
 ```bash
 npx prisma migrate deploy
-npx prisma generate
+npm run prisma:generate
 ```
 
 Production deployment should not use `prisma migrate dev`.
@@ -479,7 +479,7 @@ These are extensions of the existing architecture, not claims about functionalit
 ### Prerequisites
 
 - Node.js 22+
-- PostgreSQL (verified with PostgreSQL 16)
+- PostgreSQL (verified with PostgreSQL 19)
 - Redis for the worker process
 - Playwright Chromium for browser-based discovery/automation
 
@@ -492,7 +492,7 @@ cd server
 npm ci
 cp .env.example .env
 # Configure DATABASE_URL, JWT_SECRET, CLIENT_URL and other required settings.
-npx prisma generate
+npm run prisma:generate
 npx prisma migrate deploy
 npm start
 ```

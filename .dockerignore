@@ -1,0 +1,12 @@
+**/node_modules
+**/generated
+**/dist
+.git
+.env
+.env.*
+!**/.env.example
+!**/.env.local.example
+*.log
+server/screenshots
+server/playwright-profile
+mobile/.expo

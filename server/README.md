@@ -46,7 +46,7 @@ The separation is deliberate: scraping and browser automation are slow and failu
 ```bash
 npm ci
 cp .env.example .env
-npx prisma generate
+npm run prisma:generate
 npx prisma migrate deploy
 
 npm start

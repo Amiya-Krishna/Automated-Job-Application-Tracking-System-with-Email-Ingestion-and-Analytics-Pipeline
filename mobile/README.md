@@ -1,6 +1,6 @@
 # TrackTrail Mobile — Expo / React Native
 
-Native TrackTrail client built with Expo SDK 57, React Native 0.86, Expo Router and strict TypeScript.
+Native TrackTrail client built with Expo SDK 58, React Native 0.88, Expo Router and strict TypeScript.
 
 The mobile application is a client of the same REST API as the web application. It has no separate backend and uses no WebViews.
 

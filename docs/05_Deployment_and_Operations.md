@@ -4,7 +4,7 @@
 
 | Component | Typical host | Notes |
 |---|---|---|
-| API (`server.js`) | Any Node 22 host (the reference deployment uses Render) | Stateless; scale horizontally once rate limiting is moved to a shared store |
+| API (`server.js`) | Any Node 26 host (the reference deployment uses Render) | Stateless; scale horizontally once rate limiting is moved to a shared store |
 | Worker (`worker.js`) | Same repository, separate process | Needs Redis and Playwright Chromium; scale per queue |
 | PostgreSQL | Managed Postgres | Source of truth; schema applied with `prisma migrate deploy` |
 | Redis | Managed Redis (persistence/AOF recommended) | BullMQ queues; without it discovery, matching, apply and analytics jobs never run |
@@ -15,7 +15,7 @@
 ## 2. Release checklist (API + worker)
 
 1. Set the environment ([docs/03 §4](03_Setup_Installation_and_Contributing.md)). In production `CLIENT_URL` is mandatory and `NODE_ENV=production`.
-2. Build step: `npm ci && npx prisma generate` (`npm run build` does the generate).
+2. Build step: `npm ci && npm run prisma:generate` (`npm run build` does the generate).
 3. Release step, before starting the new version: `npx prisma migrate deploy` (`npm run release`). Never `migrate dev`.
 4. Start the API (`npm start`) and the worker (`npm run worker`).
 5. Check `GET /health` → `{"status":"ok"}`, then the boot log: `[schema-check]` messages mean a missing `prisma generate` or an unapplied migration (they log; they do not crash the process).
@@ -57,7 +57,7 @@ Soft-deleted jobs are retained for **30 days** (`deleted_at <= current_utc_time 
 | Job | Steps |
 |---|---|
 | web | lint, tests, production build |
-| server | `prisma generate`, all tests with a PostgreSQL 16 service (`TEST_DATABASE_URL`) so migration-chain, account and ownership tests run |
+| server | `npm run prisma:generate`, all tests with a PostgreSQL 19 service (`TEST_DATABASE_URL`) so migration-chain, account and ownership tests run |
 | mobile | lint, typecheck, tests, `expo config` for staging and production |
 | extension | tests |
 
