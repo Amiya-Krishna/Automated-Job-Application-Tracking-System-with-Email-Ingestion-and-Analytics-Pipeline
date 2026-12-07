@@ -19,7 +19,10 @@ model User {
   name               String    @db.VarChar(255)
   email              String    @unique @db.VarChar(255)
   password           String    @db.VarChar(255)
-  gmailRefreshToken  String?   @map("gmail_refresh_token")
+  gmailRefreshToken       String?   @map("gmail_refresh_token")
+  gmailLastSyncAt         DateTime? @map("gmail_last_sync_at") @db.Timestamptz(6)
+  gmailLastSyncStatus     String?   @map("gmail_last_sync_status") @db.VarChar(30)
+  gmailLastSyncStats      Json?     @map("gmail_last_sync_stats")
   // Authorization role: "user" (default) or "admin". The authoritative value is
   // always read from this column on each admin-gated request (see
   // middleware/requireAdmin.js); it is never taken from a token or from client input.
@@ -56,8 +59,10 @@ model User {
   jobNotes           JobNote[]
   jobReminders       JobReminder[]
   applicationHistory ApplicationHistory[]
-  savedJobFilters    SavedJobFilter[]
-  systemActivities   SystemActivity[]
+  savedJobFilters        SavedJobFilter[]
+  systemActivities       SystemActivity[]
+  gmailOpportunities     GmailOpportunity[]
+  gmailProcessedMessages GmailProcessedMessage[]
 
   @@map("users")
 }
@@ -88,7 +93,9 @@ model TrackedJob {
   // Optional structured details captured by the extension / discovery
   // (salary or stipend text exactly as shown on the posting, and skills).
   salaryText       String?   @map("salary_text") @db.VarChar(255)
-  skills           String[]  @default([]) @map("skills")
+  skills              String[]  @default([]) @map("skills")
+  applicationDeadline DateTime? @map("application_deadline") @db.Timestamptz(6)
+  structuredDetails   Json?     @map("structured_details")
   // Points at the row this manual job was bridged into in the engine
   // `jobs` table (see server/services/engineBridge.js), once enough data
   // exists to enqueue it for matching. Null until that happens.
@@ -237,8 +244,11 @@ model jobs {
   visibility         String         @default("GLOBAL") @db.VarChar(10)
   source_type        String         @default("DISCOVERY") @db.VarChar(25)
   platform           String?        @db.VarChar(50)
-  experience_level   String?        @db.VarChar(40)
-  job_type           String?        @db.VarChar(40)
+  experience_level     String?        @db.VarChar(40)
+  job_type             String?        @db.VarChar(40)
+  application_deadline DateTime?      @db.Timestamptz(6)
+  structured_details   Json?
+  source_provenance    Json?          @default("[]")
   owner              User?          @relation("JobOwner", fields: [owner_user_id], references: [id], onDelete: Cascade)
   createdBy          User?          @relation("JobCreator", fields: [created_by_user_id], references: [id], onDelete: SetNull)
   deletedBy          User?          @relation("JobDeleter", fields: [deleted_by], references: [id], onDelete: SetNull)
@@ -732,4 +742,64 @@ model JobDeletionLog {
   @@index([deletedByUserId], map: "idx_job_deletion_logs_actor")
   @@index([jobId], map: "idx_job_deletion_logs_job")
   @@map("job_deletion_logs")
+}
+
+/// Discovered job/internship opportunities extracted from a user's Gmail inbox.
+/// Strictly user-isolated (ON DELETE CASCADE from users); promotes cleanly to jobs/tracked_jobs.
+model GmailOpportunity {
+  id                  Int       @id @default(autoincrement())
+  userId              Int       @map("user_id")
+  fingerprint         String    @db.VarChar(64)
+  gmailMessageId      String    @map("gmail_message_id") @db.VarChar(128)
+  gmailThreadId       String?   @map("gmail_thread_id") @db.VarChar(128)
+  category            String    @db.VarChar(40)
+  title               String    @db.VarChar(255)
+  company             String    @db.VarChar(255)
+  location            String?   @db.VarChar(255)
+  workArrangement     String?   @map("work_arrangement") @db.VarChar(40)
+  employmentType      String?   @map("employment_type") @db.VarChar(40)
+  compensation        String?   @db.VarChar(255)
+  skills              String[]  @default([])
+  applicationDeadline DateTime? @map("application_deadline") @db.Timestamptz(6)
+  originalUrl         String?   @map("original_url") @db.VarChar(1000)
+  applyUrl            String?   @map("apply_url") @db.VarChar(1000)
+  applyUrlStatus      String    @default("UNAVAILABLE") @map("apply_url_status") @db.VarChar(30)
+  sourceName          String?   @map("source_name") @db.VarChar(80)
+  senderEmail         String?   @map("sender_email") @db.VarChar(255)
+  emailSubject        String?   @map("email_subject") @db.VarChar(500)
+  receivedAt          DateTime? @map("received_at") @db.Timestamptz(6)
+  confidence          Int       @default(70)
+  status              String    @default("new") @db.VarChar(20)
+  engineJobId         BigInt?   @map("engine_job_id")
+  structuredDetails   Json?     @map("structured_details")
+  provenance          Json?     @default("[]")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, fingerprint], map: "uq_gmail_opportunities_user_fp")
+  @@index([userId, status, receivedAt(sort: Desc)], map: "idx_gmail_opportunities_user_status")
+  @@index([userId, createdAt(sort: Desc)], map: "idx_gmail_opportunities_user_created")
+  @@map("gmail_opportunities")
+}
+
+/// Incremental ledger of scanned Gmail messages per user for idempotent syncs.
+model GmailProcessedMessage {
+  id                 Int       @id @default(autoincrement())
+  userId             Int       @map("user_id")
+  gmailMessageId     String    @map("gmail_message_id") @db.VarChar(128)
+  gmailThreadId      String?   @map("gmail_thread_id") @db.VarChar(128)
+  category           String    @db.VarChar(40)
+  confidence         Int       @default(0)
+  opportunitiesFound Int       @default(0) @map("opportunities_found")
+  receivedAt         DateTime? @map("received_at") @db.Timestamptz(6)
+  processedAt        DateTime  @default(now()) @map("processed_at") @db.Timestamptz(6)
+  parseStatus        String    @default("ok") @map("parse_status") @db.VarChar(20)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, gmailMessageId], map: "uq_gmail_processed_user_msg")
+  @@index([userId, receivedAt(sort: Desc)], map: "idx_gmail_processed_user_received")
+  @@map("gmail_processed_messages")
 }
