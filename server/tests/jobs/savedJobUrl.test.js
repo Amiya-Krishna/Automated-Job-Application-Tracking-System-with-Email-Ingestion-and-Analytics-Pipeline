@@ -18,6 +18,7 @@ stub("lib/prisma", {
     create: async ({ data }) => { const r = { id: nextId++, ...data }; rows.push(r); return r; },
     update: async ({ where, data }) => Object.assign(rows.find((r) => r.id === where.id), data),
   },
+  query: async () => ({ rows: [] }),
 });
 stub("services/engineBridge", { bridgeTrackedJobToEngine: async () => {} });
 stub("services/appliedJobsService", { getAppliedJobsForUser: async () => [] });

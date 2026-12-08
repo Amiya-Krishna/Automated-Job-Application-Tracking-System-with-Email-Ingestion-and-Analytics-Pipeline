@@ -10,7 +10,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { Client, Pool } = require("pg");
+const { openScratchDatabase } = require("../helpers/pgScratchDb");
 
 const URL_ = process.env.TEST_DATABASE_URL;
 const skip = !URL_ && "set TEST_DATABASE_URL to run the real-Postgres account tests";
@@ -28,24 +28,17 @@ CREATE TABLE match_scores (id BIGSERIAL PRIMARY KEY, job_id BIGINT REFERENCES jo
 CREATE TABLE tracked_jobs (id SERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE, company TEXT);
 `;
 
-let admin, pool, dbName;
-const q = (sql, p) => pool.query(sql, p);
+let scratch;
+const q = (sql, p) => scratch.pool.query(sql, p);
 
 test.before(async () => {
   if (skip) return;
-  admin = new Client({ connectionString: URL_ });
-  await admin.connect();
-  dbName = `tt_accounts_${process.pid}_${Date.now()}`;
-  await admin.query(`CREATE DATABASE ${dbName}`);
-  const u = new URL(URL_); u.pathname = `/${dbName}`;
-  pool = new Pool({ connectionString: u.toString() });
+  scratch = await openScratchDatabase(URL_, "tt_accounts");
   await q(BASELINE);
 });
 test.after(async () => {
-  if (skip) return;
-  await pool.end();
-  await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-  await admin.end();
+  if (skip || !scratch) return;
+  await scratch.close();
 });
 
 test("migration adds status/blocked_at/token_version with safe defaults, a CHECK, and is idempotent", { skip }, async () => {
@@ -78,7 +71,7 @@ test("deleting a user removes private data and match scores, keeps global jobs/c
   const dup = (await q(`INSERT INTO jobs (company_id, title, canonical_job_id) VALUES ($1,'dup',$2) RETURNING id`, [co, pjob])).rows[0].id;
 
   // the same order services/accountDeletion.js uses, in one transaction
-  const c = await pool.connect();
+  const c = await scratch.pool.connect();
   try {
     await c.query("BEGIN");
     await c.query(`DELETE FROM match_scores WHERE profile_id IN (SELECT id FROM user_profile WHERE user_id=$1)`, [uid]);

@@ -28,6 +28,9 @@ stub("lib/prisma", {
       (where.email === user.email || where.id === user.id) ? { ...user } : null,
     update: async ({ data }) => { user.password = data.password; return user; },
   },
+  userSession: {
+    updateMany: async () => ({ count: 0 }),
+  },
 });
 stub("services/emailService", { sendPasswordResetEmail: async (m) => { sent.push(m); } });
 

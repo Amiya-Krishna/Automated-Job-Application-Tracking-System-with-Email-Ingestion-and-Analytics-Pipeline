@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const jwt = require("jsonwebtoken");
 const express = require("express");
-const { Client, Pool } = require("pg");
+const { openScratchDatabase } = require("../helpers/pgScratchDb");
 
 process.env.JWT_SECRET = "test-recycle-bin-secret";
 if (!BigInt.prototype.toJSON) {
@@ -916,13 +916,8 @@ const PG_URL = process.env.TEST_DATABASE_URL;
 const pgSkip = !PG_URL && "set TEST_DATABASE_URL to run the real-Postgres 30-day cleanup & FK cascade tests";
 
 test("Real PostgreSQL: 30-day cleanup, FOR UPDATE SKIP LOCKED, canonical_job_id, and FK cascades", { skip: pgSkip }, async () => {
-  const adminClient = new Client({ connectionString: PG_URL });
-  await adminClient.connect();
-  const dbName = `tt_recycle_${process.pid}_${Date.now()}`;
-  await adminClient.query(`CREATE DATABASE ${dbName}`);
-  const u = new URL(PG_URL);
-  u.pathname = `/${dbName}`;
-  const pool = new Pool({ connectionString: u.toString() });
+  const scratch = await openScratchDatabase(PG_URL, "tt_recycle");
+  const { pool } = scratch;
 
   try {
     const migDir = path.join(__dirname, "..", "..", "prisma", "migrations");
@@ -973,6 +968,7 @@ test("Real PostgreSQL: 30-day cleanup, FOR UPDATE SKIP LOCKED, canonical_job_id,
     const realSqlAdapter = {
       async $transaction(fn) {
         const client = await pool.connect();
+        let txErr;
         try {
           await client.query("BEGIN");
           const tx = {
@@ -1039,10 +1035,11 @@ test("Real PostgreSQL: 30-day cleanup, FOR UPDATE SKIP LOCKED, canonical_job_id,
           await client.query("COMMIT");
           return out;
         } catch (err) {
-          await client.query("ROLLBACK");
+          txErr = err;
+          await client.query("ROLLBACK").catch(() => {});
           throw err;
         } finally {
-          client.release();
+          client.release(txErr);
         }
       },
       $queryRawUnsafe: async (sql, ...params) => (await pool.query(sql, params)).rows,
@@ -1075,8 +1072,6 @@ test("Real PostgreSQL: 30-day cleanup, FOR UPDATE SKIP LOCKED, canonical_job_id,
     // saved_jobs cascaded cleanly on permanent job delete
     assert.equal((await pool.query("SELECT count(*)::int AS c FROM saved_jobs")).rows[0].c, 0);
   } finally {
-    await pool.end();
-    await adminClient.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await adminClient.end();
+    await scratch.close();
   }
 });
