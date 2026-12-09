@@ -1,0 +1,112 @@
+name: Deploy TrackTrail
+
+# Manual, protected deployment. Configure GitHub Environments named
+# staging and production, with environment-specific secrets.
+#
+# Required environment secrets:
+#   RENDER_API_DEPLOY_HOOK  Render API service deploy hook
+#   RENDER_WORKER_DEPLOY_HOOK  Render worker service deploy hook
+#   API_HEALTH_URL  Public API health endpoint, e.g. https://api.example.com/health
+#   VERCEL_TOKEN  Vercel access token
+#   VERCEL_ORG_ID  Vercel team/user ID
+#   VERCEL_PROJECT_ID  Vercel project ID for the web client
+#
+# Configure required reviewers on the production environment in GitHub Settings.
+# This workflow does not create hosting resources or configure secrets for you.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment environment
+        type: choice
+        options:
+          - staging
+          - production
+        required: true
+      deploy_web:
+        description: Deploy the web client to Vercel
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout selected commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Verify CI passed for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$TARGET_SHA&per_page=100")"
+          if ! jq -e '[.workflow_runs[] | select(.head_sha == env.TARGET_SHA and .conclusion == "success" and (.event == "push" or .event == "pull_request"))] | length > 0' <<< "$runs" >/dev/null; then
+            echo "::error::No successful CI run found for commit $TARGET_SHA. Merge the feature branch or run CI successfully before deploying."
+            exit 1
+          fi
+
+      - name: Trigger Render API deployment
+        env:
+          DEPLOY_HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_HOOK" || { echo "::error::RENDER_API_DEPLOY_HOOK is not configured"; exit 1; }
+          curl --fail --silent --show-error --max-time 30 --request POST "$DEPLOY_HOOK"
+
+      - name: Trigger Render worker deployment
+        env:
+          DEPLOY_HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_HOOK" || { echo "::error::RENDER_WORKER_DEPLOY_HOOK is not configured"; exit 1; }
+          curl --fail --silent --show-error --max-time 30 --request POST "$DEPLOY_HOOK"
+
+      - name: Deploy web client to Vercel
+        if: inputs.deploy_web
+        working-directory: client
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$VERCEL_TOKEN" || { echo "::error::VERCEL_TOKEN is not configured"; exit 1; }
+          test -n "$VERCEL_ORG_ID" || { echo "::error::VERCEL_ORG_ID is not configured"; exit 1; }
+          test -n "$VERCEL_PROJECT_ID" || { echo "::error::VERCEL_PROJECT_ID is not configured"; exit 1; }
+          npx --yes vercel@latest deploy --prod --yes --token "$VERCEL_TOKEN" --scope "$VERCEL_ORG_ID"
+
+      - name: Verify API health
+        env:
+          API_HEALTH_URL: ${{ secrets.API_HEALTH_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$API_HEALTH_URL" || { echo "::error::API_HEALTH_URL is not configured"; exit 1; }
+          for attempt in $(seq 1 24); do
+            if curl --fail --silent --show-error --max-time 10 "$API_HEALTH_URL"; then
+              echo "API health check passed."
+              exit 0
+            fi
+            echo "API not healthy yet (attempt $attempt/24); waiting 10 seconds."
+            sleep 10
+          done
+          echo "::error::API did not become healthy within four minutes."
+          exit 1
