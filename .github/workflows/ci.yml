@@ -17,6 +17,9 @@ on:
       - "**/Dockerfile"
       - "server/prisma/**"
       - "server/scripts/**"
+      - "docs/**"
+      - "*.md"
+      - ".github/CODEOWNERS"
 
   push:
     branches:
@@ -34,6 +37,9 @@ on:
       - "**/Dockerfile"
       - "server/prisma/**"
       - "server/scripts/**"
+      - "docs/**"
+      - "*.md"
+      - ".github/CODEOWNERS"
 
 concurrency:
   group: ci-${{ github.ref }}
