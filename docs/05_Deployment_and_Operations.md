@@ -73,7 +73,7 @@ The mobile test suite includes role/capability, deep-link, navigation, and share
 3. Optionally deploys the web client to Vercel.
 4. Polls the configured API health URL and fails if it does not become healthy.
 
-Create GitHub Environments named `staging` and `production`. Add environment-specific secrets:
+Create GitHub Environments named `staging` and `production`. Add environment-specific secrets. The deployment workflow must be dispatched from `main` after the feature branch has been reviewed and merged:
 
 | Secret | Purpose |
 |---|---|
