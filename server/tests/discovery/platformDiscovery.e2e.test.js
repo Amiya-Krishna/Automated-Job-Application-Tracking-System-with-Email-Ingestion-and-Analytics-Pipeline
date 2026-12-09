@@ -7,20 +7,15 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const CHROME = ["/opt/pw-browsers/chromium", process.env.CHROMIUM_PATH].filter(Boolean).find((p) => { try { return fs.statSync(p).isFile() || fs.statSync(p).isDirectory(); } catch { return false; } });
 const real = require("playwright");
+// Ask Playwright for the executable belonging to its installed browser revision.
+// This respects PLAYWRIGHT_BROWSERS_PATH and avoids assumptions about whether
+// the platform bundle is named chrome-linux, chrome-linux64, or another layout.
 let exe = null;
-if (CHROME) {
-  try {
-    const cand = fs.statSync(CHROME).isDirectory() ? fs.readdirSync(CHROME).map((f) => path.join(CHROME, f)) : [CHROME];
-    exe = cand.find((p) => /chrome$/.test(p) && fs.statSync(p).isFile()) || null;
-    if (!exe && fs.statSync(CHROME).isFile()) exe = CHROME;
-  } catch { /* none */ }
-}
-if (!exe) {
-  const base = "/opt/pw-browsers";
-  try { for (const d of fs.readdirSync(base).filter((d) => /^chromium-\d+$/.test(d))) { const p = path.join(base, d, "chrome-linux", "chrome"); if (fs.existsSync(p)) exe = p; } } catch { /* none */ }
-}
+try {
+  const candidate = real.chromium.executablePath();
+  if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) exe = candidate;
+} catch { /* Chromium is not installed in this environment. */ }
 
 const ld = (o) => `<script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "JobPosting", ...o })}</script>`;
 const JD = { title: "Data Engineer", hiringOrganization: { name: "Initech" }, jobLocation: { address: { addressLocality: "Hyderabad" } }, description: "<p>Build pipelines.</p><ul><li>Own ETL jobs</li></ul>", skills: "Spark, Airflow", baseSalary: { currency: "INR", value: { minValue: 1200000, maxValue: 1800000, unitText: "YEAR" } } };
