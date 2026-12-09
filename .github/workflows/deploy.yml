@@ -71,6 +71,25 @@ jobs:
             exit 1
           fi
 
+      - name: Validate deployment configuration
+        env:
+          API_HEALTH_URL: ${{ secrets.API_HEALTH_URL }}
+          RENDER_API_DEPLOY_HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+          RENDER_WORKER_DEPLOY_HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$API_HEALTH_URL"
+          test -n "$RENDER_API_DEPLOY_HOOK"
+          test -n "$RENDER_WORKER_DEPLOY_HOOK"
+          if [ "${{ inputs.deploy_web }}" = "true" ]; then
+            test -n "$VERCEL_TOKEN"
+            test -n "$VERCEL_ORG_ID"
+            test -n "$VERCEL_PROJECT_ID"
+          fi
+
       - name: Trigger Render API deployment
         env:
           DEPLOY_HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
