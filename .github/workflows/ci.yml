@@ -166,6 +166,11 @@ jobs:
       - name: Typecheck mobile
         run: npm run typecheck
 
+      - name: Run focused mobile critical suite
+        run: npm run test:critical
+        env:
+          NODE_PATH: ${{ github.workspace }}/server/node_modules
+
       - name: Run complete mobile test suite
         run: npm test
         env:
