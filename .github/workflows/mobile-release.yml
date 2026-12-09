@@ -87,8 +87,26 @@ jobs:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
 
-      - name: Install dependencies
+      - name: Install server dependencies for shared mobile integration tests
         run: npm ci --no-audit --no-fund
+        working-directory: server
+
+      - name: Install mobile dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint mobile
+        run: npm run lint
+
+      - name: Typecheck mobile
+        run: npm run typecheck
+
+      - name: Run complete mobile tests
+        run: npm test
+        env:
+          NODE_PATH: ${{ github.workspace }}/server/node_modules
+
+      - name: Verify Android and iOS bundles
+        run: npm run verify:bundle
 
       - name: Publish staging OTA update
         run: >
@@ -128,8 +146,26 @@ jobs:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
 
-      - name: Install dependencies
+      - name: Install server dependencies for shared mobile integration tests
         run: npm ci --no-audit --no-fund
+        working-directory: server
+
+      - name: Install mobile dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint mobile
+        run: npm run lint
+
+      - name: Typecheck mobile
+        run: npm run typecheck
+
+      - name: Run complete mobile tests
+        run: npm test
+        env:
+          NODE_PATH: ${{ github.workspace }}/server/node_modules
+
+      - name: Verify Android and iOS bundles
+        run: npm run verify:bundle
 
       # ==========================================================
       # OTA UPDATE
