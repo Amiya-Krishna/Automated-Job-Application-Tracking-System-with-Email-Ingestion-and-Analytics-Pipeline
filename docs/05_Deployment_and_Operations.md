@@ -52,16 +52,43 @@ Soft-deleted jobs are retained for **30 days** (`deleted_at <= current_utc_time 
 
 ## 6. CI/CD
 
-`.github/workflows/ci.yml` runs on every pull request and push to `main` that touches code:
+`.github/workflows/ci.yml` runs four independent jobs on pull requests and pushes to `main` when application code, workflow files, package manifests/lockfiles, Node configuration, Docker files, Prisma migrations, or server scripts change:
 
-| Job | Steps |
+| Job | Verification |
 |---|---|
-| web | lint, tests, production build |
-| server | `npm run prisma:generate`, all tests with a PostgreSQL 19 service (`TEST_DATABASE_URL`) so migration-chain, account and ownership tests run |
-| mobile | lint, typecheck, tests, `expo config` for staging and production |
-| extension | tests |
+| Web | `npm ci`, ESLint, Vitest, Vite production build |
+| Server | `npm ci`, Playwright Chromium install, Prisma client generation, migrations against PostgreSQL 19, complete Node test suite |
+| Mobile | `npm ci`, Expo lint, TypeScript check, complete Node test suite, Android/iOS Metro bundle verification, staging/production Expo config sanity |
+| Extension | `npm ci`, complete Node test suite |
 
-`mobile-release.yml` publishes a staging OTA update on push and runs EAS build/submit on manual dispatch, behind the protected `production` environment. Mobile OTA uses `expo-updates` with the `appVersion` runtime policy.
+The server job installs Chromium explicitly so the 20 Playwright discovery E2E checks are not silently skipped. The PostgreSQL service enables the database-gated tests. The mobile `test:critical` script is a focused role/capability contract suite; CI runs the full `npm test` suite.
+
+The mobile test suite includes role/capability, deep-link, navigation, and shared-backend integration assertions. Server/extension tests also verify that the server-side extractor copy matches the extension's extractor. These are cross-client contract checks, not a formal generated OpenAPI schema.
+
+### Deployment workflow
+
+`.github/workflows/deploy.yml` is a manual deployment entry point. It:
+1. Checks that a successful CI workflow run exists for the exact selected commit.
+2. Triggers the Render API and worker deploy hooks.
+3. Optionally deploys the web client to Vercel.
+4. Polls the configured API health URL and fails if it does not become healthy.
+
+Create GitHub Environments named `staging` and `production`. Add environment-specific secrets:
+
+| Secret | Purpose |
+|---|---|
+| `RENDER_API_DEPLOY_HOOK` | Render API service deploy hook |
+| `RENDER_WORKER_DEPLOY_HOOK` | Render worker service deploy hook |
+| `API_HEALTH_URL` | Public `/health` endpoint |
+| `VERCEL_TOKEN` | Vercel deployment token |
+| `VERCEL_ORG_ID` | Vercel team/user ID |
+| `VERCEL_PROJECT_ID` | Vercel web project ID |
+
+Configure required reviewers on the production environment. The workflow does not create hosting resources or secrets. Render deploy hooks must point at the intended service/branch. Confirm the service's auto-deploy configuration and migration/release command before enabling production use.
+
+The API and worker are deployed independently because the Compose topology runs them as separate processes. Database migrations must run before the new API/worker version starts; configure the Render API service's pre-deploy command as `npm run release` (or an equivalent one-off migration job) and do not run `prisma migrate dev` in production. The health check verifies the API only; worker health and queue processing still require operational monitoring.
+
+Mobile OTA/store release remains in `.github/workflows/mobile-release.yml`. It requires `EXPO_TOKEN`, EAS environments and a protected GitHub `production` environment for production actions.
 
 ## 7. Scaling notes (what is true today)
 
