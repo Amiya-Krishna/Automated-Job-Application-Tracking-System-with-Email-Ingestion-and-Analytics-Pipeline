@@ -1,11 +1,10 @@
 name: Mobile release (EAS)
 
-# staging:
-# Every push to main that touches mobile/ publishes an OTA update
-# to the staging channel.
+# All releases are manual. Run CI first; the production job additionally
+# requires approval through the protected "production" environment.
 #
-# production:
-# Manual from the Actions tab, protected by the "production" environment.
+# Staging OTA is available as a separate action and uses the protected
+# "staging" environment.
 # Configure required reviewers in:
 # GitHub -> Settings -> Environments
 #
@@ -21,18 +20,13 @@ name: Mobile release (EAS)
 # eas env:create
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'mobile/**'
-
   workflow_dispatch:
     inputs:
       action:
         description: 'What to do on PRODUCTION'
         type: choice
         options:
+          - staging-update
           - update
           - build
           - submit
@@ -62,9 +56,10 @@ jobs:
   # STAGING OTA UPDATE
   # ============================================================
   staging-update:
-    if: github.event_name == 'push'
+    if: inputs.action == 'staging-update'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    environment: staging
+    timeout-minutes: 30
 
     defaults:
       run:
@@ -120,7 +115,7 @@ jobs:
   # PRODUCTION
   # ============================================================
   production:
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.action != 'staging-update'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 60
@@ -166,6 +161,12 @@ jobs:
 
       - name: Verify Android and iOS bundles
         run: npm run verify:bundle
+
+      - name: Verify staging Expo configuration
+        run: |
+          EXPO_PUBLIC_APP_ENV=staging \
+          EXPO_PUBLIC_API_URL=https://api.example.com \
+          npx expo config --type public > /dev/null
 
       # ==========================================================
       # OTA UPDATE
