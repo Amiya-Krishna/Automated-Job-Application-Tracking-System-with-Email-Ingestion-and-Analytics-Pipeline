@@ -560,7 +560,7 @@ For server database verification against real PostgreSQL, configure `TEST_DATABA
 | [`07_Mobile_App_Implementation_and_Release.md`](docs/07_Mobile_App_Implementation_and_Release.md) | Expo/React Native architecture, security, push, deep links, release |
 | [`08_Browser_Extension_Status_and_Hardening.md`](docs/08_Browser_Extension_Status_and_Hardening.md) | Manifest V3 extension, extraction, security, installation, limits |
 | [`09_Gmail_Integration_and_Resume_Tailoring.md`](docs/09_Gmail_Integration_and_Resume_Tailoring.md) | Gmail OAuth/read-only ingestion and evidence-constrained resume tailoring |
-| [`10_QA_Security_and_Verification_Report.md`](docs/10_QA_Security_and_Verification_Report.md) | Test/build results, database verification, security review, reliability checks, limitations |
+| [`10_QA_Security_and_Verification_Report.md`](docs/10_QA_Security_and_Verification_Report.md) | Test/build results, database verification, security review, reliability checks, limitations |\n| [`12_CI_CD_and_Test_Audit.md`](docs/12_CI_CD_and_Test_Audit.md) | Automated test inventory, CI execution guarantees, deletion policy, release safety |
 | [`11_Roles_Permissions_Platforms_and_Release_Notes.md`](docs/11_Roles_Permissions_Platforms_and_Release_Notes.md) | Roles, permissions, isolation, account management, platform support, migrations, release notes |
 
 ### Recommended 5-minute review path
