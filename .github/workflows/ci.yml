@@ -26,7 +26,14 @@ on:
       - "mobile/**"
       - "server/**"
       - "browser-extension/**"
-      - ".github/workflows/ci.yml"
+      - ".github/workflows/**"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - ".nvmrc"
+      - "docker-compose.yml"
+      - "**/Dockerfile"
+      - "server/prisma/**"
+      - "server/scripts/**"
 
 concurrency:
   group: ci-${{ github.ref }}
