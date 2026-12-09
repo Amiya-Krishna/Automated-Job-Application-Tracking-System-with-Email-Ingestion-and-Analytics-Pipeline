@@ -70,6 +70,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Require production release from main
+        if: inputs.action != 'staging-update'
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Production mobile releases must be dispatched from main after review and merge."
+            exit 1
+          fi
+
       - name: Verify CI passed for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
