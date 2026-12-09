@@ -9,7 +9,14 @@ on:
       - "mobile/**"
       - "server/**"
       - "browser-extension/**"
-      - ".github/workflows/ci.yml"
+      - ".github/workflows/**"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - ".nvmrc"
+      - "docker-compose.yml"
+      - "**/Dockerfile"
+      - "server/prisma/**"
+      - "server/scripts/**"
 
   push:
     branches:
@@ -80,7 +87,9 @@ jobs:
   server:
     name: Server tests (auth, accounts, isolation, migrations on real Postgres)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /opt/pw-browsers
 
     # Real PostgreSQL so the migration-chain, account-deletion and ownership tests run
     # instead of being skipped.
@@ -114,6 +123,9 @@ jobs:
 
       - name: Install server dependencies
         run: npm ci --no-audit --no-fund
+
+      - name: Install Playwright Chromium for discovery E2E tests
+        run: npx playwright install --with-deps chromium
 
       - name: Generate Prisma client
         run: npm run prisma:generate
@@ -171,10 +183,13 @@ jobs:
       - name: Typecheck mobile
         run: npm run typecheck
 
-      - name: Run mobile critical tests
-        run: npm run test:critical
+      - name: Run complete mobile test suite
+        run: npm test
         env:
           NODE_PATH: ${{ github.workspace }}/server/node_modules
+
+      - name: Verify Android and iOS production bundles
+        run: npm run verify:bundle
 
       - name: Expo config sanity
         run: |
