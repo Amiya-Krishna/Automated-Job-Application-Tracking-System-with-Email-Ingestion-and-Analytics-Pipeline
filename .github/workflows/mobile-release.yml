@@ -70,14 +70,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Require production release from main
-        if: inputs.action != 'staging-update'
-        run: |
-          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            echo "::error::Production mobile releases must be dispatched from main after review and merge."
-            exit 1
-          fi
-
       - name: Verify CI passed for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -149,6 +141,27 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Require production release from main
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Production mobile releases must be dispatched from main after review and merge."
+            exit 1
+          fi
+
+      - name: Verify CI passed for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$TARGET_SHA&per_page=100")"
+          if ! jq -e '[.workflow_runs[] | select(.head_sha == env.TARGET_SHA and .conclusion == "success" and (.event == "push" or .event == "pull_request"))] | length > 0' <<< "$runs" >/dev/null; then
+            echo "::error::No successful CI run found for commit $TARGET_SHA."
+            exit 1
+          fi
+
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
