@@ -3,43 +3,13 @@ name: CI
 # Lint, typecheck and critical-path tests for the web client,
 # mobile app, and API.
 on:
+  # Run the full verification matrix for every PR and every push to main.
+  # Avoid path filters: a missed root/shared config path must never bypass CI.
   pull_request:
-    paths:
-      - "client/**"
-      - "mobile/**"
-      - "server/**"
-      - "browser-extension/**"
-      - ".github/workflows/**"
-      - "**/package.json"
-      - "**/package-lock.json"
-      - ".nvmrc"
-      - "docker-compose.yml"
-      - "**/Dockerfile"
-      - "server/prisma/**"
-      - "server/scripts/**"
-      - "docs/**"
-      - "*.md"
-      - ".github/CODEOWNERS"
 
   push:
     branches:
       - main
-    paths:
-      - "client/**"
-      - "mobile/**"
-      - "server/**"
-      - "browser-extension/**"
-      - ".github/workflows/**"
-      - "**/package.json"
-      - "**/package-lock.json"
-      - ".nvmrc"
-      - "docker-compose.yml"
-      - "**/Dockerfile"
-      - "server/prisma/**"
-      - "server/scripts/**"
-      - "docs/**"
-      - "*.md"
-      - ".github/CODEOWNERS"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -53,7 +23,7 @@ jobs:
   # CLIENT
   # ============================================================
   client:
-    name: Web lint, critical tests, production build
+    name: Web lint, tests, production build
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -160,7 +130,7 @@ jobs:
   # MOBILE
   # ============================================================
   mobile:
-    name: Mobile lint, typecheck, critical tests
+    name: Mobile lint, typecheck, full tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
