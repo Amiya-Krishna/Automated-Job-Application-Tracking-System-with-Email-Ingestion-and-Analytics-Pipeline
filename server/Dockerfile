@@ -20,7 +20,7 @@ ENV PORT=5000
 
 COPY --from=deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/generated ./generated
-COPY --chown=node:node package.json package-lock.json prisma.config.ts tsconfig.prisma.json server.js worker.js ./
+COPY --chown=node:node package.json package-lock.json prisma.config.ts tsconfig.prisma.json server.js worker.js batchWorker.js ./
 COPY --chown=node:node adapters ./adapters
 COPY --chown=node:node config ./config
 COPY --chown=node:node lib ./lib

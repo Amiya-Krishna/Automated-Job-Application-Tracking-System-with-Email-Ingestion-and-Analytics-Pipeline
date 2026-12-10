@@ -6,7 +6,14 @@ require("./config/loadEnv").loadEnv();
 const prisma = require("./lib/prisma");
 const { connectWithRetry, withDbRetry, sanitizeDbError, disconnectPrisma } = prisma;
 const { seedJobSources } = require("./services/seedSources");
-const { connection } = require("./queue");
+const { connection, createRedisConnection } = require("./queue");
+const { createIngestWorker } = require("./workers/ingestWorker");
+const { createMatchWorker } = require("./workers/matchWorker");
+const applyWorker = require("./workers/applyWorker");
+const { createAnalyticsWorker } = require("./workers/analyticsWorker");
+const { createScrapeWorker } = require("./workers/scrapeWorker");
+
+const workerConnection = createRedisConnection({ enableOfflineQueue: true, lazyConnect: false });
 
 connectWithRetry({ maxRetries: 3, baseDelayMs: 750 })
   .then(() => withDbRetry(() => seedJobSources(), { maxRetries: 2, operation: "worker_seed_job_sources" }))
@@ -17,11 +24,11 @@ connectWithRetry({ maxRetries: 3, baseDelayMs: 750 })
   });
 
 const workers = [
-  require("./workers/ingestWorker"),
-  require("./workers/matchWorker"),
-  require("./workers/applyWorker"),
-  require("./workers/analyticsWorker"),
-  require("./workers/scrapeWorker"),
+  createIngestWorker({ connection: workerConnection }),
+  createMatchWorker({ connection: workerConnection }),
+  applyWorker,
+  createAnalyticsWorker({ connection: workerConnection }),
+  createScrapeWorker({ connection: workerConnection }),
 ];
 
 console.log("Workers started: ingest, match, apply, analytics, scrape");
@@ -29,6 +36,9 @@ console.log("Workers started: ingest, match, apply, analytics, scrape");
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, async () => {
     await Promise.allSettled(workers.map((w) => (typeof w?.close === "function" ? w.close() : Promise.resolve())));
+    if (workerConnection && typeof workerConnection.quit === "function") {
+      await workerConnection.quit().catch(() => {});
+    }
     if (connection && typeof connection.quit === "function") {
       await connection.quit().catch(() => {});
     }

@@ -33,10 +33,21 @@ const DEFAULT_SOURCES = ["remotive"];
 const RUN_STATUS_STYLES = {
   queued: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
   running: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300",
+  retry_pending: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
   succeeded: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
   partial: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
   failed: "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300",
   blocked: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
+};
+
+const RUN_STATUS_LABELS = {
+  queued: "Queued",
+  running: "Processing",
+  retry_pending: "Retry pending",
+  succeeded: "Completed",
+  partial: "partial",
+  failed: "Failed",
+  blocked: "Blocked",
 };
 
 const TERMINAL_RUN_STATUSES = ["succeeded", "partial", "failed", "blocked"];
@@ -53,9 +64,10 @@ const SOURCE_STATUS_LABEL = {
 
 function RunStatusBadge({ status }) {
   const style = RUN_STATUS_STYLES[status] || RUN_STATUS_STYLES.queued;
+  const label = RUN_STATUS_LABELS[status] || status || "Queued";
   return (
     <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold uppercase tracking-wide ${style}`}>
-      {status || "queued"}
+      {label}
     </span>
   );
 }
@@ -292,18 +304,17 @@ function JobDiscovery() {
           return;
         }
 
-        // Still "queued" (never even reached "running") past the
-        // timeout: the worker process most likely isn't running, or
-        // can't reach Redis. This is the fix for the reported "stuck at
-        // Waiting for worker forever" bug — the run itself is left
-        // alone (still genuinely queued server-side, and will resume
-        // updating on its own the moment a worker does pick it up), but
-        // the UI stops pretending it knows that's imminent.
-        if (run.status === "queued" && Date.now() - pollStartedAtRef.current > QUEUED_TIMEOUT_MS) {
+        // Still waiting in queue (`queued` or `retry_pending`) past the live-poll window:
+        // stop polling aggressively so we don't spam the API while waiting for a scheduled
+        // GitHub Actions batch worker (which runs every ~2 hours or on manual dispatch).
+        if (
+          ["queued", "retry_pending"].includes(run.status) &&
+          Date.now() - pollStartedAtRef.current > QUEUED_TIMEOUT_MS
+        ) {
           clearInterval(pollRef.current);
           pollRef.current = null;
           setRunTimedOut(true);
-          toast.error("No worker picked this up in time.");
+          toast("Still queued for scheduled batch processing.", { icon: "⏳" });
         }
       } catch (err) {
         clearInterval(pollRef.current);
@@ -311,6 +322,25 @@ function JobDiscovery() {
         toast.error(err.response?.data?.message || "Lost track of the discovery run");
       }
     }, 2000);
+  };
+
+  const refreshActiveRun = async () => {
+    if (!activeRun?.id) return;
+    try {
+      const res = await api.get(`/scrape/runs/${activeRun.id}`);
+      const run = res.data?.data;
+      if (!run) return;
+      setActiveRun(run);
+      if (TERMINAL_RUN_STATUSES.includes(run.status)) {
+        setRunTimedOut(false);
+        loadHistory();
+      } else if (["running", "retry_pending"].includes(run.status)) {
+        setRunTimedOut(false);
+        pollRun(run.id);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to refresh discovery run status");
+    }
   };
 
   const runDiscovery = async (e) => {
@@ -363,11 +393,12 @@ function JobDiscovery() {
           Job discovery
         </h1>
         <p className="mt-1 max-w-2xl text-sm text-slate-600 dark:text-slate-300">
-          Searches Remotive's public API (no setup) and, through the Playwright
-          worker, LinkedIn, Indeed, Naukri, Internshala, Wellfound and Unstop.
-          Those sites can show bot checks or change their layout, in which case
-          the run reports "blocked"/"failed" for that source; results are only
-          ever real listings a provider actually returned, never fabricated.
+          Searches Remotive's public API (no setup) and, through the background
+          discovery worker, LinkedIn, Indeed, Naukri, Internshala, Wellfound and Unstop.
+          Hosted runs are queued and processed in scheduled batches (which may take
+          several minutes). External sites can show bot checks or change their layout,
+          in which case the run reports "blocked"/"failed" for that source; results are
+          only ever real listings a provider actually returned, never fabricated.
           See{" "}
           <Link to="/admin/matched-jobs" className="font-semibold text-cyan-700 dark:text-cyan-400 hover:underline">
             Matched Jobs
@@ -498,22 +529,41 @@ function JobDiscovery() {
             {runTimedOut ? (
               <div className="mt-3 min-w-0 max-w-full rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 [wrap-anywhere]">
                 <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
-                  No worker picked this up after {Math.round(QUEUED_TIMEOUT_MS / 1000)}s.
+                  Still queued — awaiting scheduled batch worker.
                 </p>
                 <p className="mt-1 text-sm text-amber-700 dark:text-amber-400">
-                  This run is still genuinely queued — it isn't lost, and will resume the moment a
-                  worker is running. If this keeps happening, the background worker process
-                  (<code className="rounded bg-amber-100 dark:bg-amber-900 px-1">npm run worker</code>,
-                  a separate process from the API server) likely isn't running, or can't reach
-                  Redis. See the README's "Background Workers" section.
+                  Your discovery request is safely persisted in the queue (not completed yet).
+                  Scheduled batch processing runs automatically every ~2 hours and may take
+                  several minutes to finish, or you can trigger the Discovery Batch Worker manually
+                  in GitHub Actions.
                 </p>
+                <button
+                  type="button"
+                  onClick={refreshActiveRun}
+                  className="mt-2.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200 transition hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                >
+                  Refresh status
+                </button>
               </div>
             ) : (
-              ["queued", "running"].includes(activeRun.status) && (
-                <p className="mt-3 flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-sky-500" />
-                  {activeRun.status === "queued" ? "Waiting for a worker..." : "Contacting providers..."}
-                </p>
+              ["queued", "running", "retry_pending"].includes(activeRun.status) && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500 dark:text-slate-400">
+                  <p className="flex items-center gap-2">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-sky-500" />
+                    {activeRun.status === "queued"
+                      ? "Queued for batch worker — scheduled processing may take several minutes..."
+                      : activeRun.status === "retry_pending"
+                      ? "Transient error occurred — retry pending in queue..."
+                      : "Processing discovery sources..."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={refreshActiveRun}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 transition hover:border-slate-300"
+                  >
+                    Refresh status
+                  </button>
+                </div>
               )
             )}
 

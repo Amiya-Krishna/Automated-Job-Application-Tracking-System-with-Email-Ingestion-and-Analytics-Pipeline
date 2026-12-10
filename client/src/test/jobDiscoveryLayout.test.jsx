@@ -363,4 +363,117 @@ describe("JobDiscovery Run Details layout and error presentation", () => {
     const submitBtn = screen.getByRole("button", { name: /Run discovery/i });
     expect(submitBtn.disabled).toBe(false);
   });
+
+  it("displays Queued -> Processing -> Retry pending -> Completed states and scheduled-batch wait message without false error toast", async () => {
+    let pollCount = 0;
+    api.get.mockImplementation(async (url) => {
+      if (url === "/scrape/runs") return { data: { data: [] } };
+      if (url === "/scrape/runs/104") {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return { data: { data: { id: 104, query: "Staff Go", status: "queued", createdAt: "2026-12-10T10:00:00Z", sources: ["remotive"], results: null } } };
+        }
+        if (pollCount === 2) {
+          return { data: { data: { id: 104, query: "Staff Go", status: "retry_pending", createdAt: "2026-12-10T10:00:00Z", sources: ["remotive"], results: null } } };
+        }
+        if (pollCount === 3) {
+          return { data: { data: { id: 104, query: "Staff Go", status: "running", createdAt: "2026-12-10T10:00:00Z", sources: ["remotive"], results: null } } };
+        }
+        return {
+          data: {
+            data: {
+              id: 104,
+              query: "Staff Go",
+              status: "succeeded",
+              createdAt: "2026-12-10T10:00:00Z",
+              sources: ["remotive"],
+              results: { remotive: { status: "ok", message: null, found: 2, ingested: 2 } },
+            },
+          },
+        };
+      }
+      return { data: { data: [] } };
+    });
+    api.post.mockResolvedValue({
+      data: { status: "queued", runId: 104, sources: ["remotive"] },
+    });
+
+    const { default: toast } = await import("react-hot-toast");
+    renderDiscovery();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const input = screen.getByPlaceholderText(/Senior Frontend Engineer/i);
+    fireEvent.change(input, { target: { value: "Staff Go" } });
+    fireEvent.submit(input.closest("form"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Immediately after 202 enqueue: Queued (no false success state)
+    expect(screen.getByText("Queued")).toBeTruthy();
+    expect(screen.getByText(/scheduled processing may take several minutes/i)).toBeTruthy();
+    expect(toast.success).not.toHaveBeenCalled();
+
+    // Poll 1: still queued; Poll 2: retry_pending; Poll 3: running (Processing); Poll 4: succeeded (Completed)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    expect(screen.getByText("Queued")).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    expect(screen.getByText("Retry pending")).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    expect(screen.getByText("Processing")).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    expect(screen.getByText("Completed")).toBeTruthy();
+    expect(toast.success).toHaveBeenCalledWith("Discovery run finished");
+  });
+
+  it("shows honest scheduled-batch wait guidance without toast.error when run stays queued past 45s", async () => {
+    api.get.mockImplementation(async (url) => {
+      if (url === "/scrape/runs") return { data: { data: [] } };
+      if (url === "/scrape/runs/105") {
+        return {
+          data: {
+            data: {
+              id: 105,
+              query: "Rust Engineer",
+              status: "queued",
+              createdAt: "2026-12-10T10:00:00Z",
+              sources: ["remotive"],
+              results: null,
+            },
+          },
+        };
+      }
+      return { data: { data: [] } };
+    });
+    api.post.mockResolvedValue({
+      data: { status: "queued", runId: 105, sources: ["remotive"] },
+    });
+
+    const { default: toast } = await import("react-hot-toast");
+    renderDiscovery();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const input = screen.getByPlaceholderText(/Senior Frontend Engineer/i);
+    fireEvent.change(input, { target: { value: "Rust Engineer" } });
+    fireEvent.submit(input.closest("form"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(47000);
+    });
+
+    expect(screen.getByText(/Still queued — awaiting scheduled batch worker/i)).toBeTruthy();
+    expect(screen.getByText(/every ~2 hours/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Refresh status/i })).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
 });

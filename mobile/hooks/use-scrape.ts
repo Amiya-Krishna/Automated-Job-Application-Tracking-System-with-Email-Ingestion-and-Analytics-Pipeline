@@ -4,7 +4,15 @@ import { useAuth } from '@/hooks/use-auth';
 import { deleteScrapeRun, getScrapeHistory, getScrapeRun, triggerScrape } from '@/services/scrape';
 import type { ScrapeRunStatus } from '@/types/scrape';
 
-const TERMINAL: ScrapeRunStatus[] = ['succeeded', 'failed', 'blocked'];
+const TERMINAL: ScrapeRunStatus[] = ['succeeded', 'partial', 'failed', 'blocked'];
+
+export function isActiveScrapeStatus(status: ScrapeRunStatus | string | undefined | null): boolean {
+  return status === 'queued' || status === 'running' || status === 'retry_pending';
+}
+
+export function getScrapePollInterval(run?: { status: ScrapeRunStatus } | null): number | false {
+  return run && TERMINAL.includes(run.status) ? false : 2000;
+}
 
 /** Most recent 20 discovery runs (`GET /scrape/runs`) — same list the web client's "Recent runs" shows. */
 export function useScrapeHistory() {
@@ -28,7 +36,7 @@ export function useScrapeRunStatus(runId: number | null) {
     queryKey: ['scrape', 'run', runId],
     queryFn: () => getScrapeRun(runId as number),
     enabled: status === 'authenticated' && runId !== null,
-    refetchInterval: (query) => (query.state.data && TERMINAL.includes(query.state.data.status) ? false : 2000),
+    refetchInterval: (query) => getScrapePollInterval(query.state.data),
   });
 }
 

@@ -9,7 +9,7 @@ const dotenv = require("dotenv");
  *   cannot accidentally become the target of a local run.
  * - .env remains the shared fallback for values that are not overridden locally.
  */
-function loadEnv() {
+function loadEnv({ includeDotEnvFallback = true } = {}) {
   const root = path.resolve(__dirname, "..");
   const isProductionLike = ["production", "staging"].includes(process.env.NODE_ENV);
 
@@ -20,8 +20,10 @@ function loadEnv() {
     }
   }
 
-  // Load the normal .env only for values not already supplied by the local file.
-  dotenv.config({ path: path.join(root, ".env"), override: false });
+  // Load the normal .env only when permitted and not already supplied locally.
+  if (includeDotEnvFallback) {
+    dotenv.config({ path: path.join(root, ".env"), override: false });
+  }
 
   return process.env;
 }

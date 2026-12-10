@@ -1,10 +1,8 @@
 const { Worker } = require("bullmq");
-const { connection } = require("../queue");
-// BUG FIX (P1 — analytics worker "query is not a function"): same root
-// cause as the earlier learningService.js bug — `@prisma/client` has no
-// `query` export, so this was always `undefined`. `../lib/prisma`
-// exports the correctly wrapped `$queryRawUnsafe`-based `query` helper.
-const { query } = require("../lib/prisma");
+const { connection: defaultConnection } = require("../queue");
+const prisma = require("../lib/prisma");
+const { query, sanitizeDbError } = prisma;
+const { redactSecrets } = require("../utils/structuredLog");
 
 const ROLLUP_SQL = `
   INSERT INTO analytics_daily (day, jobs_scraped, jobs_matched, applications_sent, responses, response_rate_pct, refreshed_at)
@@ -34,17 +32,40 @@ const ROLLUP_SQL = `
       refreshed_at = now();
 `;
 
-const analyticsWorker = new Worker(
-  "analytics",
-  async () => {
-    await query(ROLLUP_SQL);
-    return { refreshedAt: new Date().toISOString() };
-  },
-  { connection, concurrency: 1 },
-);
+async function processAnalyticsJob({ db = null } = {}) {
+  const runQuery = db && typeof db.query === "function" ? db.query.bind(db) : query;
+  await runQuery(ROLLUP_SQL);
+  return { refreshedAt: new Date().toISOString() };
+}
 
-analyticsWorker.on("failed", (job, err) => {
-  console.error("[analyticsWorker] rollup failed:", err.message);
-});
+function createAnalyticsWorker({
+  connection = defaultConnection,
+  concurrency = 1,
+  autorun = true,
+  stalledInterval = 30000,
+  lockDuration = 30000,
+  maxStalledCount = 1,
+  db = null,
+} = {}) {
+  const worker = new Worker("analytics", () => processAnalyticsJob({ db }), {
+    connection,
+    concurrency,
+    autorun,
+    stalledInterval,
+    lockDuration,
+    maxStalledCount,
+    removeOnComplete: true,
+    removeOnFail: false,
+  });
 
-module.exports = analyticsWorker;
+  worker.on("failed", (job, err) => {
+    const safeMsg = typeof sanitizeDbError === "function"
+      ? sanitizeDbError(err).message
+      : redactSecrets(err?.message || String(err));
+    console.error("[analyticsWorker] rollup failed:", safeMsg);
+  });
+
+  return worker;
+}
+
+module.exports = { createAnalyticsWorker, processAnalyticsJob, ROLLUP_SQL };

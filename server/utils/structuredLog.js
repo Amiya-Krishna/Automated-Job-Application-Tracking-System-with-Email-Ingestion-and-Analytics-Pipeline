@@ -1,4 +1,4 @@
-const SECRET_URL_RE = /(postgres(?:ql)?:\/\/[^:\s/]+:)([^@\s]+)(@)/gi;
+const SECRET_URL_RE = /((?:postgres(?:ql)?|rediss?):\/\/[^:\s/]*:)([^@\s]+)(@)/gi;
 const SENSITIVE_KEY_RE = /(password|passwd|secret|token|cookie|authorization|api[-_]?key|database_url|direct_url|redis_url|refresh_token)/i;
 
 function redactSecrets(input) {

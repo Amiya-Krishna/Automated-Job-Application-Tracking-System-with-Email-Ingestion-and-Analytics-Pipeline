@@ -58,11 +58,55 @@ function computeAggregateRunStatus(results) {
   return hasUsefulCompletion ? "partial" : "failed";
 }
 
-// Wraps `scrapeRun.update` so a missing row (user deleted run mid-flight)
-// is treated cleanly instead of crashing, with bounded retry on transient DB blips.
-async function updateScrapeRunIfExists(scrapeRunId, data, db = prisma) {
+const ACTIVE_RUN_STATUSES = ["queued", "running", "retry_pending"];
+const TERMINAL_RUN_STATUSES = new Set(["succeeded", "partial", "blocked", "failed"]);
+
+// Wraps `scrapeRun.update` / `updateMany` so missing, finalized, or
+// newer-worker-claimed rows are never overwritten on retry or late completion.
+async function updateScrapeRunIfExists(
+  scrapeRunId,
+  data,
+  db = prisma,
+  { allowedStatuses = null, expectedStartedAt = null } = {},
+) {
   const exec = async () => {
     try {
+      if ((allowedStatuses || expectedStartedAt) && typeof db?.scrapeRun?.updateMany === "function") {
+        const where = { id: scrapeRunId };
+        if (allowedStatuses) where.status = { in: allowedStatuses };
+        if (expectedStartedAt) where.startedAt = expectedStartedAt;
+        const res = await db.scrapeRun.updateMany({ where, data });
+        if ((res?.count || 0) === 0) {
+          logEvent("warn", "jobDiscovery", "run_update_skipped_stale_or_deleted", {
+            runId: scrapeRunId,
+            stage: "update_run",
+          });
+          return false;
+        }
+        return true;
+      }
+
+      if ((allowedStatuses || expectedStartedAt) && typeof db?.scrapeRun?.findUnique === "function") {
+        const current = await db.scrapeRun
+          .findUnique({ where: { id: scrapeRunId }, select: { id: true, status: true, startedAt: true } })
+          .catch(() => null);
+        if (current) {
+          if (current.status && TERMINAL_RUN_STATUSES.has(current.status) && allowedStatuses) {
+            return false;
+          }
+          if (current.status && allowedStatuses && !allowedStatuses.includes(current.status)) {
+            return false;
+          }
+          if (
+            expectedStartedAt &&
+            current.startedAt &&
+            new Date(current.startedAt).getTime() !== new Date(expectedStartedAt).getTime()
+          ) {
+            return false;
+          }
+        }
+      }
+
       await db.scrapeRun.update({ where: { id: scrapeRunId }, data });
       return true;
     } catch (err) {
@@ -82,14 +126,36 @@ async function updateScrapeRunIfExists(scrapeRunId, data, db = prisma) {
 }
 
 async function runDiscovery(
-  { scrapeRunId, query, location, sources, limit, retryCount = 0 },
+  { scrapeRunId, query, location, sources, limit, retryCount = 0, claimStartedAt = null },
   { db = prisma, adapters = ADAPTERS, ingestFn = ingestJob } = {},
 ) {
   const runStartedAt = Date.now();
   const runMeta = await db.scrapeRun
-    .findUnique({ where: { id: scrapeRunId }, select: { userId: true } })
+    .findUnique({ where: { id: scrapeRunId }, select: { userId: true, status: true, startedAt: true } })
     .catch(() => null);
   const adminUserId = runMeta?.userId || null;
+
+  if (claimStartedAt && runMeta?.status && TERMINAL_RUN_STATUSES.has(runMeta.status)) {
+    logEvent("info", "jobDiscovery", "run_already_finalized", {
+      runId: scrapeRunId,
+      status: runMeta.status,
+      stage: "run_start",
+    });
+    return { status: runMeta.status, skipped: true, results: {} };
+  }
+
+  const prevStartedMs = runMeta?.startedAt ? new Date(runMeta.startedAt).getTime() : 0;
+  if (claimStartedAt && prevStartedMs > new Date(claimStartedAt).getTime()) {
+    logEvent("warn", "jobDiscovery", "stale_attempt_before_start", {
+      runId: scrapeRunId,
+      stage: "run_start",
+    });
+    return { status: "abandoned", fencedOut: true, results: {} };
+  }
+
+  const tokenStartedAt = claimStartedAt
+    ? new Date(claimStartedAt)
+    : new Date(Math.max(Date.now(), prevStartedMs + 1));
 
   logEvent("info", "jobDiscovery", "run_start", {
     runId: scrapeRunId,
@@ -101,11 +167,14 @@ async function runDiscovery(
 
   const stillExists = await updateScrapeRunIfExists(
     scrapeRunId,
-    { status: "running", startedAt: new Date() },
+    { status: "running", startedAt: tokenStartedAt },
     db,
+    claimStartedAt
+      ? { allowedStatuses: ACTIVE_RUN_STATUSES, expectedStartedAt: tokenStartedAt }
+      : undefined,
   );
   if (!stillExists) {
-    return { status: "abandoned", results: {} };
+    return { status: "abandoned", fencedOut: true, results: {} };
   }
 
   const results = {};
@@ -290,7 +359,7 @@ async function runDiscovery(
   const totalImported = Object.values(results).reduce((s, r) => s + (r.importedCount || 0), 0);
   const failureCategories = [...new Set(Object.values(results).map((r) => r.errorCategory).filter(Boolean))];
 
-  await updateScrapeRunIfExists(
+  const persisted = await updateScrapeRunIfExists(
     scrapeRunId,
     {
       status: finalStatus,
@@ -298,7 +367,21 @@ async function runDiscovery(
       finishedAt: new Date(),
     },
     db,
+    claimStartedAt
+      ? { allowedStatuses: ACTIVE_RUN_STATUSES, expectedStartedAt: tokenStartedAt }
+      : undefined,
   );
+
+  if (!persisted) {
+    logEvent("warn", "jobDiscovery", "stale_attempt_completion_skipped", {
+      runId: scrapeRunId,
+      query,
+      stage: "run_complete",
+      status: finalStatus,
+      retryCount,
+    });
+    return { status: "abandoned", fencedOut: true, results };
+  }
 
   logEvent(finalStatus === "failed" ? "error" : finalStatus === "succeeded" ? "info" : "warn", "jobDiscovery", "run_complete", {
     runId: scrapeRunId,

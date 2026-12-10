@@ -12,12 +12,12 @@ import { LoadingState } from '@/components/loading-state';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Spacing } from '@/constants/theme';
-import { useDeleteScrapeRun, useScrapeHistory, useScrapeRunStatus, useTriggerScrape } from '@/hooks/use-scrape';
+import { isActiveScrapeStatus, useDeleteScrapeRun, useScrapeHistory, useScrapeRunStatus, useTriggerScrape } from '@/hooks/use-scrape';
 import { useAuth } from '@/hooks/use-auth';
 import { useSources } from '@/hooks/use-sources';
 import { useTheme } from '@/hooks/use-theme';
 import { ApiError } from '@/types/api';
-import type { ScrapeRun } from '@/types/scrape';
+import type { ScrapeRun, ScrapeRunStatus } from '@/types/scrape';
 import { formatDateTime as fmtDateTime } from '@/utils/format';
 
 // Admin-only (rendered only when user.role === 'admin'; the API enforces it too).
@@ -33,10 +33,12 @@ const DISCOVERY_SOURCES = [
   { value: 'unstop', label: 'Unstop', note: 'Browser discovery (worker)' },
 ] as const;
 
-const RUN_STATUS_LABEL: Record<string, string> = {
+const RUN_STATUS_LABEL: Record<ScrapeRunStatus, string> = {
   queued: 'Queued',
-  running: 'Running',
-  succeeded: 'Succeeded',
+  running: 'Processing',
+  retry_pending: 'Retry pending',
+  succeeded: 'Completed',
+  partial: 'Partial',
   failed: 'Failed',
   blocked: 'Blocked',
 };
@@ -67,7 +69,7 @@ function RunResultsSummary({ run }: { run: ScrapeRun }) {
 }
 
 function DiscoveryRunCard({ run, onDelete, deleting }: { run: ScrapeRun; onDelete: () => void; deleting: boolean }) {
-  const live = useScrapeRunStatus(run.status === 'queued' || run.status === 'running' ? run.id : null);
+  const live = useScrapeRunStatus(isActiveScrapeStatus(run.status) ? run.id : null);
   const current = live.data ?? run;
 
   return (
@@ -79,7 +81,15 @@ function DiscoveryRunCard({ run, onDelete, deleting }: { run: ScrapeRun; onDelet
             {[current.location, current.sources.join(', '), fmtDateTime(current.createdAt)].filter(Boolean).join(' · ')}
           </ThemedText>
         </View>
-        <ThemedText type="smallBold" themeColor={current.status === 'failed' ? 'danger' : current.status === 'succeeded' ? 'tint' : 'textSecondary'}>
+        <ThemedText
+          type="smallBold"
+          themeColor={
+            current.status === 'failed'
+              ? 'danger'
+              : current.status === 'succeeded' || current.status === 'partial'
+                ? 'tint'
+                : 'textSecondary'
+          }>
           {RUN_STATUS_LABEL[current.status] ?? current.status}
         </ThemedText>
       </View>

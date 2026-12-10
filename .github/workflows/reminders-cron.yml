@@ -16,7 +16,9 @@ name: Reminder scheduler
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    # Run every 2 hours (372 runs/mo) so scheduled crons stay within private-repo
+    # GitHub Actions free-tier minutes while still matching each user's local hour.
+    - cron: '0 */2 * * *'
 
   workflow_dispatch:
 

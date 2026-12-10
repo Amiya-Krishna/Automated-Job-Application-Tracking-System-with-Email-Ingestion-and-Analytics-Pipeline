@@ -135,7 +135,7 @@ router.get("/overview", async (req, res) => {
         where: { role: USER_ROLE, createdAt: { gte: new Date(Date.now() - 14 * 86400000) } },
         select: { createdAt: true },
       }), []),
-      () => safeCall(() => prisma.scrapeRun.count({ where: { status: "queued" } }), 0),
+      () => safeCall(() => prisma.scrapeRun.count({ where: { status: { in: ["queued", "retry_pending"] } } }), 0),
       () => safeCall(() => prisma.scrapeRun.count({ where: { status: "running" } }), 0),
       () => safeCall(() => prisma.scrapeRun.count({ where: { status: "failed", createdAt: { gte: new Date(Date.now() - 86400000) } } }), 0),
     ], 4);

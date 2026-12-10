@@ -1,0 +1,137 @@
+name: Discovery Batch Worker
+
+# Bounded, zero-cost background worker for TrackTrail job discovery, ingestion,
+# matching, and analytics rollups. Replaces the need to keep `npm run worker`
+# running continuously on a developer's laptop.
+#
+# Owner setup required in GitHub -> Settings -> Environments -> `discovery-worker`:
+#   1. Restrict deployment branches to `main` (without Required Reviewers so scheduled runs run unattended).
+#   2. Add environment secrets:
+#        DATABASE_URL  Neon PostgreSQL pooled connection string (postgresql://...?sslmode=require)
+#        REDIS_URL     Upstash Redis TLS TCP connection URI (rediss://default:<password>@<host>:<port>)
+#                      IMPORTANT: Do NOT use the Upstash HTTPS REST URL.
+
+on:
+  schedule:
+    # Run every 2 hours (max 372 runs/mo = 372 billed min idle) so total scheduled Actions
+    # usage stays well within GitHub Free's 2,000 min/month private-repo allowance alongside
+    # reminders-cron and deleted-jobs-cleanup-cron, with manual workflow_dispatch fallback.
+    - cron: '0 */2 * * *'
+
+  workflow_dispatch:
+    inputs:
+      max_jobs:
+        description: Maximum jobs to process in this batch (1-500)
+        type: string
+        required: false
+        default: '25'
+      max_duration_ms:
+        description: Maximum worker runtime in milliseconds (up to 600000)
+        type: string
+        required: false
+        default: '480000'
+      queues:
+        description: Comma-separated stateless queues (scrape,ingest,match,analytics)
+        type: string
+        required: false
+        default: 'scrape,ingest,match,analytics'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: discovery-batch-worker
+  cancel-in-progress: false
+
+jobs:
+  batch-worker:
+    name: Process queued discovery & matching jobs
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: discovery-worker
+    timeout-minutes: 15
+    env:
+      NODE_ENV: production
+      PLAYWRIGHT_BROWSERS_PATH: /opt/pw-browsers
+      PLAYWRIGHT_HEADLESS: 'true'
+
+    defaults:
+      run:
+        working-directory: server
+
+    steps:
+      - name: Enforce protected main branch
+        working-directory: .
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Discovery batch worker may only run from the protected main branch."
+            exit 1
+          fi
+
+      - name: Validate required secrets
+        id: secrets_check
+        working-directory: .
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DATABASE_URL" ] || [ -z "$REDIS_URL" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::DATABASE_URL and REDIS_URL secrets must be configured in the discovery-worker environment before running manually."
+              exit 1
+            fi
+            echo "DATABASE_URL or REDIS_URL secret not configured; skipping scheduled batch run."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if echo "$REDIS_URL" | grep -qiE '^https?://'; then
+            echo "::error::REDIS_URL must be a Redis TCP/TLS URI (rediss://...), not an Upstash HTTPS REST URL."
+            exit 1
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.secrets_check.outputs.configured == 'true'
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        if: steps.secrets_check.outputs.configured == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install production server dependencies
+        if: steps.secrets_check.outputs.configured == 'true'
+        run: npm ci --omit=dev --no-audit --no-fund --prefer-offline
+
+      - name: Check queue backlog (preflight)
+        id: preflight
+        if: steps.secrets_check.outputs.configured == 'true'
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          BATCH_QUEUES: ${{ inputs.queues || 'scrape,ingest,match,analytics' }}
+        run: node batchWorker.js --check-only
+
+      - name: Install Playwright Chromium for discovery queues
+        if: steps.secrets_check.outputs.configured == 'true' && (steps.preflight.outputs.has_work == 'true' || github.event_name == 'workflow_dispatch') && steps.preflight.outputs.scrape_enabled == 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Generate Prisma client
+        if: steps.secrets_check.outputs.configured == 'true' && (steps.preflight.outputs.has_work == 'true' || github.event_name == 'workflow_dispatch')
+        run: npm run prisma:generate
+        env:
+          DATABASE_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder
+
+      - name: Run bounded batch worker
+        if: steps.secrets_check.outputs.configured == 'true' && (steps.preflight.outputs.has_work == 'true' || github.event_name == 'workflow_dispatch')
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          BATCH_MAX_JOBS: ${{ inputs.max_jobs || '25' }}
+          BATCH_MAX_DURATION_MS: ${{ inputs.max_duration_ms || '480000' }}
+          BATCH_QUEUES: ${{ inputs.queues || 'scrape,ingest,match,analytics' }}
+        run: npm run worker:batch

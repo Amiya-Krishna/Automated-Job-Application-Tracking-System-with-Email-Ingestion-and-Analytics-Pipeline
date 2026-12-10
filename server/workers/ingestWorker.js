@@ -1,66 +1,80 @@
 const { Worker } = require("bullmq");
-const { connection } = require("../queue");
+const { connection: defaultConnection } = require("../queue");
 const { ingestJob } = require("../services/ingestionService");
 const prisma = require("../lib/prisma");
+const { sanitizeDbError } = prisma;
+const { redactSecrets } = require("../utils/structuredLog");
 
-const ingestWorker = new Worker(
-  "ingest",
-  async (bullJob) => {
-    console.info(`[ingestWorker] started job=${bullJob.id}`);
+async function processIngestJob(bullJob, { db = prisma, ingestFn = ingestJob } = {}) {
+  console.info(`[ingestWorker] started job=${bullJob.id}`);
 
-    const result = await ingestJob(bullJob.data);
+  const result = await ingestFn(bullJob.data);
 
-    console.info(
-      `[ingestWorker] completed job=${bullJob.id} status=${result.status} jobId=${result.jobId || "n/a"}`,
-    );
-
-    // If this ingest came from the manual-tracker bridge (engineBridge.js),
-    // write the resulting engine job id back onto the TrackedJob so the
-    // Applied Jobs UI can surface a match score for it once matchWorker
-    // scores it. Best-effort: never fail the ingest job over this.
-    //
-    // For duplicates, always link to canonicalJobId rather than the
-    // per-instance inert "duplicate" row (result.jobId) — match_scores are
-    // written against the canonical job (see ingestionService.js's
-    // duplicate branch), so linking to the inert row instead would leave
-    // engine_job_id pointing at a job with no score ever attached to it.
-    const trackedJobId = bullJob.data?.trackedJobId;
-    const resolvedJobId =
-      result.status === "duplicate" ? result.canonicalJobId : result.jobId;
-    const creatorUserId = Number(bullJob.data?.createdByUserId || bullJob.data?.ownerUserId);
-    if (trackedJobId && resolvedJobId && Number.isInteger(creatorUserId) && creatorUserId > 0) {
-      try {
-        // scoped to the owner: a forged trackedJobId can never relink someone else's row
-        await prisma.trackedJob.updateMany({
-          where: { id: Number(trackedJobId), userId: creatorUserId },
-          data: { engineJobId: BigInt(resolvedJobId) },
-        });
-      } catch (err) {
-        console.warn(
-          `[ingestWorker] could not link tracked_job=${trackedJobId} to engine job=${resolvedJobId}:`,
-          err.message,
-        );
-      }
-    }
-
-    return result;
-  },
-  {
-    connection,
-    concurrency: Math.max(1, Number(process.env.INGEST_CONCURRENCY) || 2),
-    removeOnComplete: true,
-    removeOnFail: false,
-  },
-);
-
-ingestWorker.on("completed", (job) => {
-  console.info(`[ingestWorker] finalized job=${job.id}`);
-});
-
-ingestWorker.on("failed", (job, err) => {
-  console.error(
-    `[ingestWorker] job=${job?.id || "unknown"} failed attempt=${job?.attemptsMade || 0}: ${err.message}`,
+  console.info(
+    `[ingestWorker] completed job=${bullJob.id} status=${result.status} jobId=${result.jobId || "n/a"}`,
   );
-});
 
-module.exports = ingestWorker;
+  const trackedJobId = bullJob.data?.trackedJobId;
+  const resolvedJobId =
+    result.status === "duplicate" ? result.canonicalJobId : result.jobId;
+  const creatorUserId = Number(bullJob.data?.createdByUserId || bullJob.data?.ownerUserId);
+  if (trackedJobId && resolvedJobId && Number.isInteger(creatorUserId) && creatorUserId > 0) {
+    try {
+      await db.trackedJob.updateMany({
+        where: { id: Number(trackedJobId), userId: creatorUserId },
+        data: { engineJobId: BigInt(resolvedJobId) },
+      });
+    } catch (err) {
+      const safeErr = typeof sanitizeDbError === "function" ? sanitizeDbError(err).message : redactSecrets(err?.message);
+      console.warn(
+        `[ingestWorker] could not link tracked_job=${trackedJobId} to engine job=${resolvedJobId}:`,
+        safeErr,
+      );
+    }
+  }
+
+  return result;
+}
+
+function createIngestWorker({
+  connection = defaultConnection,
+  concurrency = Math.max(1, Number(process.env.INGEST_CONCURRENCY) || 2),
+  autorun = true,
+  stalledInterval = 30000,
+  lockDuration = 30000,
+  maxStalledCount = 1,
+  db = prisma,
+  ingestFn = ingestJob,
+} = {}) {
+  const worker = new Worker(
+    "ingest",
+    (bullJob) => processIngestJob(bullJob, { db, ingestFn }),
+    {
+      connection,
+      concurrency,
+      autorun,
+      stalledInterval,
+      lockDuration,
+      maxStalledCount,
+      removeOnComplete: true,
+      removeOnFail: false,
+    },
+  );
+
+  worker.on("completed", (job) => {
+    console.info(`[ingestWorker] finalized job=${job.id}`);
+  });
+
+  worker.on("failed", (job, err) => {
+    const safeMsg = typeof sanitizeDbError === "function"
+      ? sanitizeDbError(err).message
+      : redactSecrets(err?.message || String(err));
+    console.error(
+      `[ingestWorker] job=${job?.id || "unknown"} failed attempt=${job?.attemptsMade || 0}: ${safeMsg}`,
+    );
+  });
+
+  return worker;
+}
+
+module.exports = { createIngestWorker, processIngestJob };

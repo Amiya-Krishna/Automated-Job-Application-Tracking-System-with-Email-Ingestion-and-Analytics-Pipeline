@@ -2,7 +2,7 @@ const router = require("express").Router();
 const auth = require("../middleware/authMiddleware");
 const requireAdmin = require("../middleware/requireAdmin");
 const prisma = require("../lib/prisma");
-const { scrapeQueue } = require("../queue");
+const { scrapeQueue, isQueueReady } = require("../queue");
 const { allowAction } = require("../services/rateLimiter");
 const { ADAPTERS } = require("../services/jobDiscovery");
 const { parsePositiveInt } = require("../services/jobHistoryService");
@@ -10,6 +10,12 @@ const {
   deleteDiscoveryRun,
   DiscoveryRunActionError,
 } = require("../services/discoveryRunCleanupService");
+
+const queueUsable = (q) => (
+  typeof isQueueReady === "function"
+    ? isQueueReady(q)
+    : Boolean(q && (!q.opts?.connection || q.opts.connection.status === "ready"))
+);
 
 const VALID_SOURCES = Object.keys(ADAPTERS); // linkedin, indeed, remotive, naukri, internshala, wellfound, unstop
 // (Mounted behind auth + requireAdmin in server.js: every route in this file is admin-only.)
@@ -48,11 +54,26 @@ router.post("/run", auth, async (req, res) => {
       });
     }
 
-    const allowed = await allowAction(
-      `ratelimit:scrape:user:${req.user.id}`,
-      MAX_RUNS_PER_HOUR,
-      3600,
-    );
+    if (!scrapeQueue || (scrapeQueue.opts?.connection && !queueUsable(scrapeQueue))) {
+      return res.status(503).json({
+        message: "Discovery queue is temporarily unavailable. Please try again shortly.",
+        code: "queue_unavailable",
+      });
+    }
+
+    let allowed;
+    try {
+      allowed = await allowAction(
+        `ratelimit:scrape:user:${req.user.id}`,
+        MAX_RUNS_PER_HOUR,
+        3600,
+      );
+    } catch {
+      return res.status(503).json({
+        message: "Discovery queue is temporarily unavailable. Please try again shortly.",
+        code: "queue_unavailable",
+      });
+    }
     if (!allowed) {
       return res.status(429).json({
         message: `You can trigger at most ${MAX_RUNS_PER_HOUR} discovery runs per hour. Try again later.`,
@@ -72,22 +93,66 @@ router.post("/run", auth, async (req, res) => {
 
     // Enqueue and return immediately — the scrape worker does the actual
     // adapter calls + ingestion off the request thread.
-    const bullJob = await scrapeQueue.add(
-      "discover",
-      {
-        scrapeRunId: scrapeRun.id,
-        query: query.trim(),
-        location: location?.trim() || null,
-        sources: requestedSources,
-        limit: parsedLimit,
-      },
-      { attempts: 2, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
-    );
+    let bullJob;
+    try {
+      bullJob = await scrapeQueue.add(
+        "discover",
+        {
+          scrapeRunId: scrapeRun.id,
+          query: query.trim(),
+          location: location?.trim() || null,
+          sources: requestedSources,
+          limit: parsedLimit,
+        },
+        {
+          jobId: `scrape-run-${scrapeRun.id}`,
+          attempts: 2,
+          backoff: { type: "exponential", delay: 5000 },
+          removeOnComplete: true,
+          removeOnFail: false,
+        },
+      );
+    } catch (enqueueErr) {
+      await prisma.scrapeRun
+        .update({
+          where: { id: scrapeRun.id },
+          data: {
+            status: "failed",
+            results: {
+              error: {
+                status: "error",
+                errorCategory: "queue_enqueue_failed",
+                message: "Could not enqueue discovery run; please retry.",
+                found: 0,
+                ingested: 0,
+                discoveredCount: 0,
+                importedCount: 0,
+              },
+            },
+            finishedAt: new Date(),
+          },
+        })
+        .catch(() => {});
+      console.error("[scrapeRoutes] queue enqueue failed:", enqueueErr?.message || enqueueErr);
+      return res.status(503).json({
+        message: "Failed to enqueue discovery run. Please try again.",
+        code: "queue_enqueue_failed",
+      });
+    }
 
-    await prisma.scrapeRun.update({
-      where: { id: scrapeRun.id },
-      data: { bullJobId: String(bullJob.id) },
-    });
+    try {
+      await prisma.scrapeRun.update({
+        where: { id: scrapeRun.id },
+        data: { bullJobId: String(bullJob.id) },
+      });
+    } catch (persistErr) {
+      // Deterministic jobId (`scrape-run-${scrapeRun.id}`) is already enqueued in Redis;
+      // logging without failing preserves 202 and avoids duplicate admin re-triggers.
+      console.warn(
+        `[scrapeRoutes] could not persist bullJobId for run=${scrapeRun.id}:`,
+        persistErr?.code || persistErr?.message || persistErr,
+      );
+    }
 
     res.status(202).json({
       status: "queued",

@@ -157,7 +157,7 @@ function Admin() {
                   </p>
                 </div>
                 <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${health.redis?.status === "connected" ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"}`}>
-                  {health.redis?.status === "connected" ? "Worker ready" : "Direct sync"}
+                  {health.redis?.status === "connected" ? "Queue connected" : "Direct sync"}
                 </span>
               </div>
               <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -168,7 +168,7 @@ function Admin() {
                   </p>
                 </div>
                 <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {health.discoveryQueue?.running || 0} active · {health.discoveryQueue?.failed24h || 0} failed
+                  {health.discoveryQueue?.queued || 0} queued · {health.discoveryQueue?.running || 0} processing · {health.discoveryQueue?.failed24h || 0} failed
                 </span>
               </div>
               <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">

@@ -7,10 +7,17 @@
  *   GET  /api/scrape/runs     -> { data: ScrapeRun[] }   (most recent 20)
  *   DELETE /api/scrape/runs/:id -> the user's own run-history row only
  */
-export type ScrapeRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'blocked';
+export type ScrapeRunStatus =
+  | 'queued'
+  | 'running'
+  | 'retry_pending'
+  | 'succeeded'
+  | 'partial'
+  | 'failed'
+  | 'blocked';
 
 export interface ScrapeSourceResult {
-  status: 'ok' | 'unavailable' | 'blocked' | 'error';
+  status: 'ok' | 'partial' | 'unavailable' | 'blocked' | 'error';
   message?: string | null;
   found?: number;
   ingested?: number;
