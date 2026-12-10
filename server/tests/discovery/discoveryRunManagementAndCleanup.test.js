@@ -322,3 +322,50 @@ test("Automatic 30-day cleanup: boundary, batching, idempotency, overlap guard, 
     else process.env.DELETED_JOB_CLEANUP_STARTUP_DELAY_MS = prevDelay;
   }
 });
+
+test("deleteDiscoveryRun removes waiting BullMQ job when ready, skips active jobs, and succeeds even if Redis removal fails", async () => {
+  const { deleteDiscoveryRun } = require("../../services/discoveryRunCleanupService");
+
+  const removedJobs = [];
+  const store = createRunStore({
+    runs: [
+      { id: 30, userId: 1, query: "Queued run", bullJobId: "scrape-run-30", status: "queued", createdAt: new Date() },
+      { id: 31, userId: 1, query: "Active run", bullJobId: "scrape-run-31", status: "running", createdAt: new Date() },
+      { id: 32, userId: 1, query: "Redis err run", bullJobId: "scrape-run-32", status: "queued", createdAt: new Date() },
+    ],
+  });
+
+  const fakeQueue = {
+    opts: { connection: { status: "ready" } },
+    getJob: async (jobId) => {
+      if (jobId === "scrape-run-30") {
+        return {
+          getState: async () => "waiting",
+          remove: async () => { removedJobs.push(jobId); },
+        };
+      }
+      if (jobId === "scrape-run-31") {
+        return {
+          getState: async () => "active",
+          remove: async () => { removedJobs.push(jobId); },
+        };
+      }
+      if (jobId === "scrape-run-32") {
+        throw new Error("Transient Redis error");
+      }
+      return null;
+    },
+  };
+
+  const r30 = await deleteDiscoveryRun({ runId: 30, userId: 1, isAdmin: true, scrapeQueue: fakeQueue }, store);
+  assert.equal(r30.permanentlyDeleted, true);
+  assert.deepEqual(removedJobs, ["scrape-run-30"]);
+
+  const r31 = await deleteDiscoveryRun({ runId: 31, userId: 1, isAdmin: true, scrapeQueue: fakeQueue }, store);
+  assert.equal(r31.permanentlyDeleted, true);
+  assert.deepEqual(removedJobs, ["scrape-run-30"], "active job must not be force-removed");
+
+  const r32 = await deleteDiscoveryRun({ runId: 32, userId: 1, isAdmin: true, scrapeQueue: fakeQueue }, store);
+  assert.equal(r32.permanentlyDeleted, true);
+  assert.equal(store.state.runs.length, 0);
+});

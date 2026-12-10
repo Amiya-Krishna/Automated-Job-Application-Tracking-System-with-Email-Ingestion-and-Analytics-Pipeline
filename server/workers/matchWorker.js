@@ -1,7 +1,8 @@
-const { Worker } = require("bullmq");
+const { Worker, UnrecoverableError } = require("bullmq");
 const { connection: defaultConnection } = require("../queue");
+const { buildWorkerRetentionOptions } = require("../queue/redisConfig");
 const prisma = require("../lib/prisma");
-const { query, sanitizeDbError } = prisma;
+const { query, sanitizeDbError, withDbRetry } = prisma;
 const { scoreTfIdf } = require("../services/matchingService");
 const { redactSecrets } = require("../utils/structuredLog");
 
@@ -12,30 +13,46 @@ function resolveQueryFn(db) {
   return query;
 }
 
+function resolveRetryFn(db) {
+  if (db) {
+    return typeof db.withDbRetry === "function" ? db.withDbRetry.bind(db) : (fn) => fn(0);
+  }
+  return typeof withDbRetry === "function" ? withDbRetry : (fn) => fn(0);
+}
+
 async function scoreJobForProfile(job, profile, corpus, { db = null } = {}) {
   const result = scoreTfIdf(job, profile, corpus);
   const runQuery = resolveQueryFn(db);
+  const runWithRetry = resolveRetryFn(db);
 
-  await runQuery(
-    `INSERT INTO match_scores (job_id, profile_id, method, score, explanation)
-     VALUES ($1,$2,$3,$4,$5::jsonb)
-     ON CONFLICT (job_id, profile_id, method) DO UPDATE
-       SET score = $4, explanation = $5::jsonb, scored_at = now()`,
-    [
-      job.id,
-      profile.id,
-      result.method,
-      result.score,
-      JSON.stringify(result.explanation),
-    ],
+  await runWithRetry(
+    () =>
+      runQuery(
+        `INSERT INTO match_scores (job_id, profile_id, method, score, explanation)
+         VALUES ($1,$2,$3,$4,$5::jsonb)
+         ON CONFLICT (job_id, profile_id, method) DO UPDATE
+           SET score = $4, explanation = $5::jsonb, scored_at = now()`,
+        [
+          job.id,
+          profile.id,
+          result.method,
+          result.score,
+          JSON.stringify(result.explanation),
+        ],
+      ),
+    { maxRetries: 2, baseDelayMs: 250, operation: "match_upsert_score" },
   );
 
   return result;
 }
 
 async function processMatchJob(bullJob, { db = null } = {}) {
-  const { jobId } = bullJob.data;
+  const jobId = bullJob?.data?.jobId;
+  if (jobId === undefined || jobId === null || jobId === "") {
+    throw new UnrecoverableError("Invalid match job payload: missing jobId");
+  }
   const runQuery = resolveQueryFn(db);
+  const runWithRetry = resolveRetryFn(db);
 
   const { rows: jobRows } = await runQuery("SELECT * FROM jobs WHERE id = $1 AND deleted_at IS NULL", [
     jobId,
@@ -82,9 +99,13 @@ async function processMatchJob(bullJob, { db = null } = {}) {
 
   const bestScore = Math.max(...results.map((r) => r.score));
   const newStatus = bestScore >= MATCH_THRESHOLD ? "matched" : "scored";
-  await runQuery(
-    "UPDATE jobs SET status = $1 WHERE id = $2 AND status = 'new'",
-    [newStatus, jobId],
+  await runWithRetry(
+    () =>
+      runQuery(
+        "UPDATE jobs SET status = $1 WHERE id = $2 AND status = 'new'",
+        [newStatus, jobId],
+      ),
+    { maxRetries: 2, baseDelayMs: 250, operation: "match_update_job_status" },
   );
 
   return { status: "ok", jobId, scored: results.length };
@@ -97,8 +118,11 @@ function createMatchWorker({
   stalledInterval = 30000,
   lockDuration = 30000,
   maxStalledCount = 1,
+  removeOnComplete,
+  removeOnFail,
   db = null,
 } = {}) {
+  const retentionOpts = buildWorkerRetentionOptions({ removeOnComplete, removeOnFail });
   const worker = new Worker("match", (bullJob) => processMatchJob(bullJob, { db }), {
     connection,
     concurrency,
@@ -106,8 +130,7 @@ function createMatchWorker({
     stalledInterval,
     lockDuration,
     maxStalledCount,
-    removeOnComplete: true,
-    removeOnFail: false,
+    ...retentionOpts,
   });
 
   worker.on("failed", (job, err) => {

@@ -76,7 +76,12 @@ async function enqueueOrScoreMatch(jobId, ownerUserId, description) {
       await matchQueue.add(
         "score",
         { jobId, ownerUserId: ownerUserId || undefined },
-        { attempts: 3, backoff: { type: "exponential", delay: 3000 } },
+        {
+          attempts: 3,
+          backoff: { type: "exponential", delay: 3000 },
+          removeOnComplete: true,
+          removeOnFail: false,
+        },
       );
       return;
     } catch (err) {

@@ -1,7 +1,11 @@
 const crypto = require("crypto");
 const prisma = require("../lib/prisma");
 const { withDbRetry, sanitizeDbError } = prisma;
-const { connection: defaultRedisConnection } = require("../queue");
+const {
+  connection: defaultRedisConnection,
+  scrapeQueue: defaultScrapeQueue,
+  isQueueReady,
+} = require("../queue");
 const { logSystemActivity } = require("./systemActivityService");
 const { runInTx, parsePositiveInt } = require("./jobHistoryService");
 
@@ -10,6 +14,42 @@ const DISCOVERY_RUN_RETENTION_MS = DISCOVERY_RUN_RETENTION_DAYS * 24 * 60 * 60 *
 const DEFAULT_BATCH_SIZE = 25;
 const LOCK_KEY = "lock:tracktrail:discovery-run-cleanup";
 const LOCK_TTL_SECONDS = 300;
+const REMOVABLE_QUEUE_STATES = new Set(["waiting", "delayed", "prioritized", "failed", "completed"]);
+
+function isScrapeQueueUsable(q) {
+  if (!q || typeof q.getJob !== "function") return false;
+  if (typeof isQueueReady === "function") return isQueueReady(q);
+  const conn = q.opts?.connection;
+  if (!conn) return true;
+  return conn.status === "ready";
+}
+
+async function removeQueuedScrapeJobs(entries = [], scrapeQueue = defaultScrapeQueue) {
+  if (!entries.length || !isScrapeQueueUsable(scrapeQueue)) return 0;
+  let removed = 0;
+  for (const entry of entries) {
+    const candidateIds = [
+      entry?.bullJobId,
+      entry?.id ? `scrape-run-${entry.id}` : null,
+    ].filter(Boolean);
+    for (const jobId of new Set(candidateIds)) {
+      try {
+        const job = await scrapeQueue.getJob(jobId);
+        if (!job) continue;
+        const state = typeof job.getState === "function" ? await job.getState() : null;
+        if (!state || REMOVABLE_QUEUE_STATES.has(state)) {
+          if (typeof job.remove === "function") {
+            await job.remove();
+            removed += 1;
+          }
+        }
+      } catch {
+        // Best-effort cleanup: DB deletion already committed; worker also guards deleted runs.
+      }
+    }
+  }
+  return removed;
+}
 
 let activeRunCleanupPromise = null;
 
@@ -66,7 +106,7 @@ async function releaseDistributedLock(redis = defaultRedisConnection, key = LOCK
  * Does NOT touch any jobs, applications, user records, or unrelated analytics:
  * `scrape_runs` has no downstream foreign-key references anywhere in schema.prisma.
  */
-async function deleteDiscoveryRun({ runId, userId, isAdmin = true }, db = prisma) {
+async function deleteDiscoveryRun({ runId, userId, isAdmin = true, scrapeQueue = defaultScrapeQueue }, db = prisma) {
   if (!isAdmin) {
     throw new DiscoveryRunActionError(403, "Administrator permission required", "admin_required");
   }
@@ -79,7 +119,8 @@ async function deleteDiscoveryRun({ runId, userId, isAdmin = true }, db = prisma
     throw new DiscoveryRunActionError(401, "Authentication required", "unauthorized");
   }
 
-  return runInTx(db, async (tx) => {
+  let deletedEntry = { id: parsedId, bullJobId: null };
+  const result = await runInTx(db, async (tx) => {
     const repo = tx?.scrapeRun || db?.scrapeRun;
     if (!repo) {
       throw new DiscoveryRunActionError(500, "Discovery run store unavailable", "store_unavailable");
@@ -88,7 +129,7 @@ async function deleteDiscoveryRun({ runId, userId, isAdmin = true }, db = prisma
     if (typeof repo.findUnique === "function") {
       const existing = await repo.findUnique({
         where: { id: parsedId },
-        select: { id: true, userId: true, query: true },
+        select: { id: true, userId: true, query: true, bullJobId: true },
       });
       if (!existing) {
         throw new DiscoveryRunActionError(404, "Run not found", "run_not_found");
@@ -107,6 +148,7 @@ async function deleteDiscoveryRun({ runId, userId, isAdmin = true }, db = prisma
       if (!delRes || delRes.count === 0) {
         throw new DiscoveryRunActionError(404, "Run not found", "run_not_found");
       }
+      deletedEntry = { id: parsedId, bullJobId: existing.bullJobId || null };
 
       await logSystemActivity(
         {
@@ -132,6 +174,9 @@ async function deleteDiscoveryRun({ runId, userId, isAdmin = true }, db = prisma
     }
     return { id: parsedId, permanentlyDeleted: true };
   });
+
+  await removeQueuedScrapeJobs([deletedEntry], scrapeQueue);
+  return result;
 }
 
 async function hasOldDiscoveryRuns(db, cutoffDate) {
@@ -167,7 +212,13 @@ async function hasOldDiscoveryRuns(db, cutoffDate) {
  * distributed locking when Redis is connected. Never touches imported jobs.
  */
 async function cleanupOldDiscoveryRuns(
-  { now = new Date(), batchSize = DEFAULT_BATCH_SIZE, logger = console, lockClient = defaultRedisConnection } = {},
+  {
+    now = new Date(),
+    batchSize = DEFAULT_BATCH_SIZE,
+    logger = console,
+    lockClient = defaultRedisConnection,
+    scrapeQueue = defaultScrapeQueue,
+  } = {},
   db = prisma,
 ) {
   if (activeRunCleanupPromise) {
@@ -220,7 +271,7 @@ async function cleanupOldDiscoveryRuns(
           const batchResult = await runRetryableTx(async (tx) => {
             if (typeof tx?.$queryRawUnsafe === "function") {
               const lockedRows = await tx.$queryRawUnsafe(
-                `SELECT id
+                `SELECT id, bull_job_id AS "bullJobId"
                    FROM scrape_runs
                   WHERE created_at < $1::timestamptz
                   ORDER BY created_at ASC, id ASC
@@ -229,14 +280,17 @@ async function cleanupOldDiscoveryRuns(
                 cutoffDate,
                 limit,
               );
-              const ids = (lockedRows || []).map((r) => Number(r.id)).filter(Number.isInteger);
-              if (ids.length === 0) return { fetched: 0, count: 0 };
+              const entries = (lockedRows || [])
+                .map((r) => ({ id: Number(r.id), bullJobId: r.bullJobId || null }))
+                .filter((r) => Number.isInteger(r.id));
+              const ids = entries.map((r) => r.id);
+              if (ids.length === 0) return { fetched: 0, count: 0, entries: [] };
 
               if (tx.scrapeRun && typeof tx.scrapeRun.deleteMany === "function") {
                 const del = await tx.scrapeRun.deleteMany({
                   where: { id: { in: ids }, createdAt: { lt: cutoffDate } },
                 });
-                return { fetched: ids.length, count: del?.count || 0 };
+                return { fetched: ids.length, count: del?.count || 0, entries };
               }
 
               const deletedRows = await tx.$queryRawUnsafe(
@@ -247,17 +301,17 @@ async function cleanupOldDiscoveryRuns(
                 ids,
                 cutoffDate,
               );
-              return { fetched: ids.length, count: Array.isArray(deletedRows) ? deletedRows.length : 0 };
+              return { fetched: ids.length, count: Array.isArray(deletedRows) ? deletedRows.length : 0, entries };
             }
 
             if (tx?.scrapeRun && typeof tx.scrapeRun.findMany === "function") {
               const rows = await tx.scrapeRun.findMany({
                 where: { createdAt: { lt: cutoffDate } },
-                select: { id: true },
+                select: { id: true, bullJobId: true },
                 orderBy: { createdAt: "asc" },
                 take: limit,
               });
-              if (!rows.length) return { fetched: 0, count: 0 };
+              if (!rows.length) return { fetched: 0, count: 0, entries: [] };
 
               const del = await tx.scrapeRun.deleteMany({
                 where: {
@@ -265,11 +319,19 @@ async function cleanupOldDiscoveryRuns(
                   createdAt: { lt: cutoffDate },
                 },
               });
-              return { fetched: rows.length, count: del?.count || 0 };
+              return {
+                fetched: rows.length,
+                count: del?.count || 0,
+                entries: rows.map((r) => ({ id: r.id, bullJobId: r.bullJobId || null })),
+              };
             }
 
-            return { fetched: 0, count: 0 };
+            return { fetched: 0, count: 0, entries: [] };
           });
+
+          if (batchResult.count > 0 && batchResult.entries?.length) {
+            await removeQueuedScrapeJobs(batchResult.entries, scrapeQueue);
+          }
 
           totalDeleted += batchResult.count;
           if (batchResult.count > 0) batches += 1;
@@ -341,6 +403,7 @@ module.exports = {
   getDiscoveryRunCutoffDate,
   acquireDistributedLock,
   releaseDistributedLock,
+  removeQueuedScrapeJobs,
   deleteDiscoveryRun,
   cleanupOldDiscoveryRuns,
 };

@@ -18,6 +18,9 @@ const {
   resolveRedisUrl,
   isTlsRedisUrl,
   buildRedisOptions,
+  normalizeKeepJobsOption,
+  buildWorkerRetentionOptions,
+  createQueue,
 } = require("../../queue");
 const { redactSecrets } = require("../../utils/structuredLog");
 const {
@@ -25,10 +28,15 @@ const {
   assertSafeBatchEnvironment,
   inspectQueueBacklog,
   reconcileOrphanedScrapeRuns,
+  reconcileStaleQueuedScrapeJobs,
   shutdownStageWorker,
   runBatchWorker,
 } = require("../../batchWorker");
 const { processScrapeJob, createScrapeWorker } = require("../../workers/scrapeWorker");
+const { processMatchJob, createMatchWorker } = require("../../workers/matchWorker");
+const { createIngestWorker } = require("../../workers/ingestWorker");
+const { createAnalyticsWorker } = require("../../workers/analyticsWorker");
+const applyWorker = require("../../workers/applyWorker");
 const { runDiscovery } = require("../../services/jobDiscovery");
 
 // ---------------------------------------------------------------------------
@@ -594,6 +602,9 @@ function createInMemoryQueueHarness() {
       emitter.pause = async () => {
         paused = true;
       };
+      emitter.resume = async () => {
+        paused = false;
+      };
       emitter.close = async (force = false) => {
         paused = true;
         closed = true;
@@ -618,11 +629,11 @@ function createInMemoryQueueHarness() {
             emitter.emit("active", job);
             const p = (async () => {
               try {
-                await processor(job, { addJob });
+                const res = await processor(job, { addJob });
                 const idx = b.active.indexOf(job);
                 if (idx !== -1) b.active.splice(idx, 1);
                 b.completed.push(job);
-                emitter.emit("completed", job);
+                emitter.emit("completed", job, res);
               } catch (err) {
                 const idx = b.active.indexOf(job);
                 if (idx !== -1) b.active.splice(idx, 1);
@@ -816,8 +827,11 @@ test("Batch worker: enforces maxDurationMs with bounded forced close on hung job
       db: {},
     },
   );
-  assert.equal(resTimeout.exitCode, 0);
+  assert.equal(resTimeout.exitCode, 1);
+  assert.equal(resTimeout.status, "failed");
   assert.equal(resTimeout.stopReason, "max_duration_reached");
+  assert.equal(resTimeout.forcedShutdown, true);
+  assert.equal(resTimeout.unsettledJobs, 1);
   assert.equal(forcedCloseCalled, true);
 
   // Signal interruption test
@@ -1049,9 +1063,11 @@ test("Batch worker: real BullMQ Worker shutdown does not hang when processor sta
   );
   const elapsedMs = Date.now() - started;
 
-  assert.equal(res.exitCode, 0);
+  assert.equal(res.exitCode, 1);
+  assert.equal(res.status, "failed");
   assert.equal(res.stopReason, "max_duration_reached");
   assert.equal(res.forcedShutdown, true);
+  assert.equal(res.unsettledJobs, 1);
   assert.equal(res.completedJobs, 0, "hung job must never be falsely completed");
   assert.equal(lockExpired, false);
   assert.equal(realWorker.lockManager.closed, true, "lockManager must be stopped on forced close");
@@ -1416,6 +1432,7 @@ test("GitHub workflows enforce main-branch restriction, environment protection, 
   const prismaIdx = batchYml.indexOf("npm run prisma:generate");
   assert.ok(preflightIdx > 0 && prismaIdx > preflightIdx);
   assert.match(batchYml, /steps\.preflight\.outputs\.scrape_enabled\s*==\s*'true'/);
+  assert.match(batchYml, /BATCH_FAIL_ON_JOB_FAILURE:\s*'true'/);
 
   // Free-tier budget calculation (31-day max month: every 2h = 372 runs each + daily 31 <= 2000 min/mo)
   assert.match(batchYml, /cron:\s*'0 \*\/2 \* \* \*'/);
@@ -1426,7 +1443,778 @@ test("GitHub workflows enforce main-branch restriction, environment protection, 
 });
 
 // ---------------------------------------------------------------------------
-// 7. Optional real-Redis BullMQ integration test (skipped unless TEST_REDIS_URL is set)
+// 7. Regression tests: BullMQ KeepJobs / Lua script compatibility, lock/retry
+//    lifecycle, batch partial-failure & graceful shutdown, and deleted-run safety
+// ---------------------------------------------------------------------------
+function createLuaContractBackendFactory({
+  jobsQueue = [],
+  onMoveToFinished,
+  onMoveToDelayed,
+} = {}) {
+  const { Unpackr } = require("msgpackr");
+  const unpackr = new Unpackr({ useRecords: false });
+  const locks = new Map();
+  const active = new Set();
+  const byId = new Map();
+  const delayed = [];
+  const completed = [];
+  const failed = [];
+  const instances = [];
+
+  const factory = (name) => {
+    const emitter = new EventEmitter();
+    emitter.name = name;
+    emitter.qualifiedName = `bull:${name}`;
+    emitter.keys = {
+      wait: `bull:${name}:wait`,
+      active: `bull:${name}:active`,
+      paused: `bull:${name}:paused`,
+      meta: `bull:${name}:meta`,
+      events: `bull:${name}:events`,
+      stalled: `bull:${name}:stalled`,
+      delayed: `bull:${name}:delayed`,
+      prioritized: `bull:${name}:prioritized`,
+      limiter: `bull:${name}:limiter`,
+      pc: `bull:${name}:pc`,
+      marker: `bull:${name}:marker`,
+      completed: `bull:${name}:completed`,
+      failed: `bull:${name}:failed`,
+    };
+    emitter.toKey = (t) => `bull:${name}:${t}`;
+    emitter.minimumBlockTimeout = 0.001;
+    emitter.maximumBlockTimeout = 0.05;
+    emitter.closing = false;
+    emitter.waitUntilReady = async () => {};
+    emitter.moveStalledJobsToWait = async () => [];
+    emitter.extendLocks = async () => [];
+    emitter.disconnectBlocking = async () => {};
+    emitter.reconnectBlocking = async () => {};
+    emitter.waitForJob = async () => {
+      const now = Date.now();
+      for (let i = delayed.length - 1; i >= 0; i -= 1) {
+        if (delayed[i].runAt <= now) {
+          const [item] = delayed.splice(i, 1);
+          jobsQueue.push(item.jobData);
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+      return 0;
+    };
+    emitter.moveToActive = async (token) => {
+      const now = Date.now();
+      for (let i = delayed.length - 1; i >= 0; i -= 1) {
+        if (delayed[i].runAt <= now) {
+          const [item] = delayed.splice(i, 1);
+          jobsQueue.push(item.jobData);
+        }
+      }
+      const next = jobsQueue.shift();
+      if (!next) return [null, null, 0, 0];
+      const normalizedNext = {
+        ...next,
+        opts: typeof next.opts === "string" ? JSON.parse(next.opts || "{}") : (next.opts || {}),
+      };
+      active.add(normalizedNext.id);
+      byId.set(normalizedNext.id, normalizedNext);
+      locks.set(normalizedNext.id, token);
+      return [normalizedNext, normalizedNext.id, 0, 0];
+    };
+    emitter.moveToCompleted = async (job, val, shouldRemove, token, fetchNext) => {
+      const { RedisQueueBackend } = require("bullmq/dist/cjs/classes/redis-queue-backend");
+      const fakeSelf = {
+        queue: { keys: emitter.keys, opts: emitter._workerOpts || {}, closing: false, toKey: emitter.toKey },
+        moveToFinishedKeys: new Array(14),
+        getKeepJobs: RedisQueueBackend.prototype.getKeepJobs,
+      };
+      const args = RedisQueueBackend.prototype.moveToFinishedArgs.call(
+        fakeSelf,
+        job,
+        JSON.stringify(val ?? null),
+        "returnvalue",
+        shouldRemove,
+        "completed",
+        token,
+        Date.now(),
+        fetchNext,
+      );
+      const packedOpts = unpackr.unpack(args[21]);
+      if (onMoveToFinished) onMoveToFinished({ job, target: "completed", packedOpts, args });
+
+      // Simulate moveToFinished-14.lua exact order:
+      // 1) removeLock runs BEFORE opts['keepJobs']['count'] and mutates Redis!
+      if (locks.get(job.id) !== token) {
+        throw new Error(`Missing lock for job ${job.id}. moveToFinished`);
+      }
+      locks.delete(job.id);
+      if (typeof packedOpts.keepJobs !== "object" || packedOpts.keepJobs === null) {
+        throw new Error(
+          `ERR Error running script: @user_script:920: attempt to index a non-table object(${typeof packedOpts.keepJobs}) with key 'count'`,
+        );
+      }
+      active.delete(job.id);
+      completed.push({ id: job.id, keepJobs: packedOpts.keepJobs });
+      return { result: fetchNext ? [null, null, 0, 0] : undefined, finishedOn: Date.now() };
+    };
+    emitter.moveToFailed = async (job, failedReason, shouldRemove, token, fetchNext) => {
+      const { RedisQueueBackend } = require("bullmq/dist/cjs/classes/redis-queue-backend");
+      const fakeSelf = {
+        queue: { keys: emitter.keys, opts: emitter._workerOpts || {}, closing: false, toKey: emitter.toKey },
+        moveToFinishedKeys: new Array(14),
+        getKeepJobs: RedisQueueBackend.prototype.getKeepJobs,
+      };
+      const args = RedisQueueBackend.prototype.moveToFinishedArgs.call(
+        fakeSelf,
+        job,
+        failedReason,
+        "failedReason",
+        shouldRemove,
+        "failed",
+        token,
+        Date.now(),
+        fetchNext,
+      );
+      const packedOpts = unpackr.unpack(args[21]);
+      if (onMoveToFinished) onMoveToFinished({ job, target: "failed", packedOpts, args });
+      if (locks.get(job.id) !== token) {
+        throw new Error(`Missing lock for job ${job.id}. moveToFinished`);
+      }
+      locks.delete(job.id);
+      if (typeof packedOpts.keepJobs !== "object" || packedOpts.keepJobs === null) {
+        throw new Error(
+          `ERR Error running script: @user_script:920: attempt to index a non-table object(${typeof packedOpts.keepJobs}) with key 'count'`,
+        );
+      }
+      active.delete(job.id);
+      failed.push({ id: job.id, keepJobs: packedOpts.keepJobs, failedReason });
+      return { result: fetchNext ? [null, null, 0, 0] : undefined, finishedOn: Date.now() };
+    };
+    emitter.moveToDelayed = async (jobId, now, delayMs, token) => {
+      if (onMoveToDelayed) onMoveToDelayed({ jobId, delayMs, token, hasLock: locks.get(jobId) === token });
+      if (locks.get(jobId) !== token) {
+        throw new Error(`Missing lock for job ${jobId}. moveToDelayed`);
+      }
+      locks.delete(jobId);
+      active.delete(jobId);
+      const jobData = byId.get(jobId) || {
+        id: jobId,
+        name: "score",
+        data: JSON.stringify({ jobId: Number(jobId) || 101 }),
+        opts: { attempts: 3, backoff: { type: "exponential", delay: delayMs } },
+        attemptsMade: 0,
+      };
+      jobData.attemptsMade = (jobData.attemptsMade || 0) + 1;
+      delayed.push({ jobData, runAt: now + delayMs });
+      return undefined;
+    };
+    emitter.close = async () => {
+      emitter.closing = true;
+    };
+    instances.push(emitter);
+    return emitter;
+  };
+
+  const attachWorkerOpts = (worker) => {
+    for (const inst of instances) {
+      if (!inst._workerOpts) inst._workerOpts = worker.opts;
+    }
+  };
+
+  return { factory, attachWorkerOpts, locks, active, delayed, completed, failed };
+}
+
+test("BullMQ KeepJobs regression: reproduces @user_script:920 boolean bug and verifies all workers use valid KeepJobs objects", async () => {
+  // 1. Normalization helper & all production worker configs never emit boolean KeepJobs
+  assert.deepEqual(normalizeKeepJobsOption(true), { count: 0 });
+  assert.deepEqual(normalizeKeepJobsOption(false), { count: -1 });
+  assert.deepEqual(normalizeKeepJobsOption(25), { count: 25 });
+  assert.deepEqual(normalizeKeepJobsOption({ age: 3600, count: 50 }), { age: 3600, count: 50 });
+  assert.deepEqual(buildWorkerRetentionOptions({ removeOnComplete: true, removeOnFail: false }), {
+    removeOnComplete: { count: 0 },
+    removeOnFail: { count: -1 },
+  });
+
+  const dummyConn = makeFakeRedisConn();
+  dummyConn.options = {};
+  dummyConn.defineCommand = () => {};
+  dummyConn.info = async () => "redis_version:7.2.0\r\nmaxmemory_policy:noeviction\r\n";
+  dummyConn.duplicate = () => dummyConn;
+  const fakeDb = { query: async () => ({ rows: [] }) };
+
+  const matchW = createMatchWorker({ connection: dummyConn, autorun: false, db: fakeDb });
+  const ingestW = createIngestWorker({ connection: dummyConn, autorun: false, db: {} });
+  const scrapeW = createScrapeWorker({ connection: dummyConn, autorun: false, db: {} });
+  const analyticsW = createAnalyticsWorker({ connection: dummyConn, autorun: false, db: fakeDb });
+  try {
+    for (const w of [matchW, ingestW, scrapeW, analyticsW, applyWorker]) {
+      assert.equal(typeof w.opts.removeOnComplete, "object", `${w.name} removeOnComplete must be KeepJobs object`);
+      assert.notEqual(w.opts.removeOnComplete, null);
+      assert.equal(typeof w.opts.removeOnComplete.count, "number");
+      assert.equal(typeof w.opts.removeOnFail, "object", `${w.name} removeOnFail must be KeepJobs object`);
+      assert.notEqual(w.opts.removeOnFail, null);
+      assert.equal(typeof w.opts.removeOnFail.count, "number");
+    }
+  } finally {
+    await Promise.allSettled([
+      matchW.close(true),
+      ingestW.close(true),
+      scrapeW.close(true),
+      analyticsW.close(true),
+      applyWorker.close(true),
+    ]);
+  }
+
+  // 2. Reproduce exact production failure when a Worker sets boolean removeOnComplete:true
+  //    on a job whose job.opts lacks removeOnComplete, then verify fixed createMatchWorker succeeds!
+  const legacyJobData = {
+    id: "match-legacy-1",
+    name: "score",
+    data: JSON.stringify({ jobId: 42 }),
+    opts: JSON.stringify({ attempts: 3, backoff: { type: "exponential", delay: 3000 } }),
+  };
+
+  const brokenSim = createLuaContractBackendFactory({ jobsQueue: [{ ...legacyJobData }] });
+  const brokenWorker = new Worker(
+    "match",
+    async () => ({ status: "ok" }),
+    {
+      connection: dummyConn,
+      autorun: false,
+      removeOnComplete: true, // exact pre-fix bug
+      removeOnFail: false,
+    },
+    brokenSim.factory,
+  );
+  brokenSim.attachWorkerOpts(brokenWorker);
+
+  const brokenErrors = [];
+  let brokenCompleted = 0;
+  let brokenFailed = 0;
+  brokenWorker.on("error", (err) => brokenErrors.push(err.message));
+  brokenWorker.on("completed", () => { brokenCompleted += 1; });
+  brokenWorker.on("failed", () => { brokenFailed += 1; });
+
+  const brokenRun = brokenWorker.run().catch(() => {});
+  await new Promise((r) => setTimeout(r, 120));
+  await brokenWorker.close(true);
+  await Promise.race([brokenRun, new Promise((r) => setTimeout(r, 200))]);
+
+  assert.ok(
+    brokenErrors.some((m) => m.includes("attempt to index a non-table object(boolean) with key 'count'")),
+    `expected Lua boolean keepJobs error, got ${JSON.stringify(brokenErrors)}`,
+  );
+  assert.ok(
+    brokenErrors.some((m) => m.includes("Missing lock for job match-legacy-1. moveToDelayed")),
+    `expected cascading Missing lock moveToDelayed error, got ${JSON.stringify(brokenErrors)}`,
+  );
+  assert.equal(brokenCompleted, 0);
+  assert.equal(brokenFailed, 0, "swallowed by BullMQ retryIfFailed(onlyEmitError:true)");
+
+  // 3. Fixed createMatchWorker (using buildWorkerRetentionOptions) processes the exact same legacy job!
+  const fixedSim = createLuaContractBackendFactory({ jobsQueue: [{ ...legacyJobData }] });
+
+  const { setDefaultBackendFactory, getDefaultBackendFactory } = require("bullmq/dist/cjs/utils/create-backend");
+  const prevBackend = getDefaultBackendFactory();
+  setDefaultBackendFactory(fixedSim.factory);
+
+  const dbWrites = [];
+  const fixedDb = {
+    query: async (sql, params = []) => {
+      if (/SELECT \* FROM jobs WHERE id = \$1/i.test(sql)) {
+        return {
+          rows: [{
+            id: 42,
+            title: "Backend Engineer",
+            description: "Build scalable Node.js PostgreSQL Redis services and APIs.",
+            owner_user_id: null,
+          }],
+        };
+      }
+      if (/FROM user_profile/i.test(sql)) {
+        return { rows: [{ id: 7, user_id: 2, resume_text: "Node.js PostgreSQL Redis", skills: ["node.js", "postgresql"] }] };
+      }
+      if (/SELECT description FROM jobs/i.test(sql)) {
+        return { rows: [{ description: "Frontend React engineer role at another company." }] };
+      }
+      if (/INSERT INTO match_scores|UPDATE jobs SET status/i.test(sql)) {
+        dbWrites.push({ sql, params });
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  let fixedWorker;
+  try {
+    fixedWorker = createMatchWorker({ connection: dummyConn, autorun: false, db: fixedDb });
+    fixedSim.attachWorkerOpts(fixedWorker);
+
+    const fixedErrors = [];
+    let fixedCompleted = 0;
+    fixedWorker.on("error", (err) => fixedErrors.push(err.message));
+    fixedWorker.on("completed", () => { fixedCompleted += 1; });
+
+    const fixedRun = fixedWorker.run().catch(() => {});
+    for (let i = 0; i < 40 && fixedCompleted === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await fixedWorker.close(false);
+    await Promise.race([fixedRun, new Promise((r) => setTimeout(r, 200))]);
+
+    assert.deepEqual(fixedErrors, []);
+    assert.equal(fixedCompleted, 1);
+    assert.deepEqual(fixedSim.completed, [{ id: "match-legacy-1", keepJobs: { count: 0 } }]);
+    assert.equal(fixedSim.locks.size, 0);
+    assert.equal(fixedSim.active.size, 0);
+    assert.ok(dbWrites.some((w) => /INSERT INTO match_scores/i.test(w.sql)));
+    assert.ok(dbWrites.some((w) => /UPDATE jobs SET status/i.test(w.sql)));
+  } finally {
+    setDefaultBackendFactory(prevBackend);
+    if (fixedWorker) await fixedWorker.close(true).catch(() => {});
+  }
+});
+
+test("matchWorker retry/backoff and lock lifecycle: transient failure delays with intact lock, retry completes idempotently, exhausted failure persists", async () => {
+  const { setDefaultBackendFactory, getDefaultBackendFactory } = require("bullmq/dist/cjs/utils/create-backend");
+  const prevBackend = getDefaultBackendFactory();
+
+  const dummyConn = makeFakeRedisConn();
+  const retryJobData = {
+    id: "match-retry-1",
+    name: "score",
+    data: JSON.stringify({ jobId: 501 }),
+    opts: JSON.stringify({ attempts: 3, backoff: { type: "fixed", delay: 40 } }),
+  };
+  const exhaustJobData = {
+    id: "match-exhaust-2",
+    name: "score",
+    data: JSON.stringify({ jobId: 502 }),
+    opts: JSON.stringify({ attempts: 2, backoff: { type: "fixed", delay: 30 } }),
+  };
+
+  const delayedTrace = [];
+  const sim = createLuaContractBackendFactory({
+    jobsQueue: [retryJobData, exhaustJobData],
+    onMoveToDelayed: (info) => delayedTrace.push(info),
+  });
+  setDefaultBackendFactory(sim.factory);
+
+  let attempt501 = 0;
+  let scoreUpserts501 = 0;
+  const fakeDb = {
+    query: async (sql, params = []) => {
+      if (/SELECT \* FROM jobs WHERE id = \$1/i.test(sql)) {
+        const id = Number(params[0]);
+        if (id === 501) {
+          attempt501 += 1;
+          if (attempt501 === 1) {
+            throw new Error("Simulated transient Postgres error");
+          }
+        }
+        if (id === 502) {
+          throw new Error("Persistent DB outage for job 502");
+        }
+        return {
+          rows: [{
+            id,
+            title: "Platform Engineer",
+            description: "Distributed systems with Redis, PostgreSQL, Node.js, and Docker.",
+            owner_user_id: null,
+          }],
+        };
+      }
+      if (/FROM user_profile/i.test(sql)) {
+        return { rows: [{ id: 1, user_id: 2, resume_text: "Node.js PostgreSQL Redis", skills: ["node.js"] }] };
+      }
+      if (/SELECT description FROM jobs/i.test(sql)) {
+        return { rows: [] };
+      }
+      if (/INSERT INTO match_scores/i.test(sql)) {
+        scoreUpserts501 += 1;
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  let worker;
+  try {
+    worker = createMatchWorker({ connection: dummyConn, concurrency: 1, autorun: false, db: fakeDb });
+    sim.attachWorkerOpts(worker);
+
+    const errors = [];
+    const completed = [];
+    const failed = [];
+    worker.on("error", (err) => errors.push(err.message));
+    worker.on("completed", (job) => completed.push(job.id));
+    worker.on("failed", (job, err) => failed.push({ id: job.id, attemptsMade: job.attemptsMade, err: err.message }));
+
+    const runP = worker.run().catch(() => {});
+    for (let i = 0; i < 100 && (completed.length < 1 || failed.length < 3); i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await worker.close(false);
+    await Promise.race([runP, new Promise((r) => setTimeout(r, 200))]);
+
+    assert.deepEqual(errors, []);
+    assert.deepEqual(completed, ["match-retry-1"]);
+    assert.equal(scoreUpserts501, 1);
+    assert.ok(delayedTrace.length >= 2);
+    assert.equal(delayedTrace.every((d) => d.hasLock === true), true, "every moveToDelayed must hold a valid lock");
+    assert.deepEqual(sim.failed, [
+      { id: "match-exhaust-2", keepJobs: { count: -1 }, failedReason: "Persistent DB outage for job 502" },
+    ]);
+
+    // Malformed payload -> immediate UnrecoverableError
+    await assert.rejects(
+      () => processMatchJob({ id: "bad-match", data: {} }, { db: fakeDb }),
+      (err) => err.name === "UnrecoverableError",
+    );
+  } finally {
+    setDefaultBackendFactory(prevBackend);
+    if (worker) await worker.close(true).catch(() => {});
+  }
+});
+
+test("Producer queue retention defaults: createQueue and ingestionService attach safe retention options", async () => {
+  const conn = makeFakeRedisConn();
+  const q = createQueue("match", conn);
+  try {
+    assert.deepEqual(q.defaultJobOptions, { removeOnComplete: true, removeOnFail: false });
+  } finally {
+    await q.close().catch(() => {});
+  }
+
+  const prismaPath = require.resolve("../../lib/prisma");
+  const queuePath = require.resolve("../../queue");
+  const sysPath = require.resolve("../../services/systemActivityService");
+  const saved = {
+    prisma: require.cache[prismaPath],
+    queue: require.cache[queuePath],
+    sys: require.cache[sysPath],
+  };
+
+  const addedMatchCalls = [];
+  require.cache[prismaPath] = {
+    id: prismaPath,
+    filename: prismaPath,
+    loaded: true,
+    exports: {
+      withDbRetry: async (fn) => fn(0),
+      query: async (sql) => {
+        if (/FROM job_sources/i.test(sql)) return { rows: [{ id: 1, scope: "global", name: "remotive" }] };
+        if (/INSERT INTO companies/i.test(sql)) return { rows: [{ id: 5 }] };
+        if (/INSERT INTO jobs/i.test(sql)) return { rows: [{ id: 88n }] };
+        return { rows: [] };
+      },
+    },
+  };
+  require.cache[queuePath] = {
+    id: queuePath,
+    filename: queuePath,
+    loaded: true,
+    exports: {
+      isQueueReady: () => true,
+      matchQueue: {
+        add: async (name, data, opts) => {
+          addedMatchCalls.push({ name, data, opts });
+          return { id: "m-1" };
+        },
+      },
+    },
+  };
+  require.cache[sysPath] = { id: sysPath, filename: sysPath, loaded: true, exports: { logSystemActivity: async () => null } };
+  for (const mod of ["../../services/dedupService", "../../services/ingestionService"]) {
+    delete require.cache[require.resolve(mod)];
+  }
+
+  try {
+    const { ingestJob } = require("../../services/ingestionService");
+    await ingestJob({
+      title: "Systems Engineer",
+      company: "TrackTrail",
+      description: "Design reliable queues, Node.js workers, and PostgreSQL pipelines.",
+      sourceName: "remotive",
+      sourceUrl: "https://remotive.com/jobs/88",
+      externalJobId: "88",
+      createdByRole: "ADMIN",
+    });
+    assert.equal(addedMatchCalls.length, 1);
+    assert.equal(addedMatchCalls[0].opts.attempts, 3);
+    assert.equal(addedMatchCalls[0].opts.removeOnComplete, true);
+    assert.equal(addedMatchCalls[0].opts.removeOnFail, false);
+  } finally {
+    require.cache[prismaPath] = saved.prisma;
+    require.cache[queuePath] = saved.queue;
+    require.cache[sysPath] = saved.sys;
+    for (const mod of ["../../services/dedupService", "../../services/ingestionService"]) {
+      delete require.cache[require.resolve(mod)];
+    }
+  }
+});
+
+test("Batch worker accounting & shutdown: distinguishes graceful timeout, partial job failures, and BullMQ protocol errors", async () => {
+  // 1. Graceful max_duration_reached: active job completes within shutdownGraceMs -> forcedShutdown=false, exitCode=0, status="partial"
+  const hGrace = createInMemoryQueueHarness();
+  hGrace.addJob("match", { jobId: 1 });
+  hGrace.addJob("match", { jobId: 2 });
+  const resGrace = await runBatchWorker(
+    { queues: ["match"], maxJobs: 10, maxDurationMs: 500, shutdownGraceMs: 1_000, defaultConcurrency: 1 },
+    {
+      createRedisConnFn: makeFakeRedisConn,
+      createQueueFn: (name) => hGrace.createQueueClient(name),
+      closeQueuesFn: async () => {},
+      connectDbFn: async () => {},
+      seedSourcesFn: async () => {},
+      disconnectDbFn: async () => {},
+      workerFactories: {
+        match: hGrace.createWorkerFactory("match", async () => {
+          await new Promise((r) => setTimeout(r, 600));
+        }),
+      },
+      sharedQueueConn: null,
+      registerSignals: false,
+      db: {},
+    },
+  );
+  assert.equal(resGrace.exitCode, 0);
+  assert.equal(resGrace.status, "partial");
+  assert.equal(resGrace.stopReason, "max_duration_reached");
+  assert.equal(resGrace.forcedShutdown, false);
+  assert.equal(resGrace.completedJobs, 1);
+  assert.equal(resGrace.unsettledJobs, 0);
+
+  // 2. Partial failure (1 succeeded, 1 terminally failed) -> exitCode=1, status="partial_failure"
+  const hPartial = createInMemoryQueueHarness();
+  hPartial.addJob("match", { jobId: 10 }, { attempts: 1 });
+  hPartial.addJob("match", { jobId: 11 }, { attempts: 1 });
+  const resPartial = await runBatchWorker(
+    { queues: ["match"], maxJobs: 10, maxDurationMs: 5_000, defaultConcurrency: 1 },
+    {
+      createRedisConnFn: makeFakeRedisConn,
+      createQueueFn: (name) => hPartial.createQueueClient(name),
+      closeQueuesFn: async () => {},
+      connectDbFn: async () => {},
+      seedSourcesFn: async () => {},
+      disconnectDbFn: async () => {},
+      workerFactories: {
+        match: hPartial.createWorkerFactory("match", async (job) => {
+          if (job.data.jobId === 11) throw new Error("Terminal scoring crash");
+        }),
+      },
+      sharedQueueConn: null,
+      registerSignals: false,
+      db: {},
+    },
+  );
+  assert.equal(resPartial.exitCode, 1);
+  assert.equal(resPartial.status, "partial_failure");
+  assert.equal(resPartial.completedJobs, 1);
+  assert.equal(resPartial.terminalFailedJobs, 1);
+  assert.equal(resPartial.perQueue.match.completed, 1);
+  assert.equal(resPartial.perQueue.match.terminalFailed, 1);
+
+  // 3. BullMQ internal protocol error (handleCompleted -> handleFailed throws without emitting completed/failed)
+  //    Must NOT leak activeInFlight or spin until maxDurationMs; exits promptly with exitCode=1!
+  const hProto = createInMemoryQueueHarness();
+  hProto.addJob("scrape", { scrapeRunId: 1 });
+  hProto.addJob("match", { jobId: 99 });
+
+  const brokenSim = createLuaContractBackendFactory({
+    jobsQueue: [{
+      id: "match-99",
+      name: "score",
+      data: JSON.stringify({ jobId: 99 }),
+      opts: JSON.stringify({ attempts: 3, backoff: { type: "exponential", delay: 3000 } }),
+    }],
+  });
+  const dummyConn = makeFakeRedisConn();
+  const brokenMatchWorker = new Worker(
+    "match",
+    async () => ({ ok: true }),
+    { connection: dummyConn, autorun: false, removeOnComplete: true, removeOnFail: false },
+    brokenSim.factory,
+  );
+  brokenSim.attachWorkerOpts(brokenMatchWorker);
+
+  const startedAt = Date.now();
+  const resProto = await runBatchWorker(
+    { queues: ["scrape", "match"], maxJobs: 10, maxDurationMs: 15_000, shutdownGraceMs: 500 },
+    {
+      createRedisConnFn: makeFakeRedisConn,
+      createQueueFn: (name) => hProto.createQueueClient(name),
+      closeQueuesFn: async () => {},
+      connectDbFn: async () => {},
+      seedSourcesFn: async () => {},
+      disconnectDbFn: async () => {},
+      workerFactories: {
+        scrape: hProto.createWorkerFactory("scrape", async () => {}),
+        match: () => brokenMatchWorker,
+      },
+      sharedQueueConn: null,
+      registerSignals: false,
+      db: {},
+    },
+  );
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(resProto.exitCode, 1);
+  assert.equal(resProto.status, "partial_failure");
+  assert.equal(resProto.stopReason, "worker_protocol_error");
+  assert.equal(resProto.forcedShutdown, false);
+  assert.equal(resProto.completedJobs, 1);
+  assert.ok(resProto.workerErrors >= 1);
+  assert.equal(resProto.unsettledJobs, 1);
+  assert.ok(elapsedMs < 4_000, `must exit promptly on protocol error instead of spinning until 15s deadline; took ${elapsedMs}ms`);
+});
+
+test("run_deleted_before_start & stale run safety: DB errors retry instead of abandoning, confirmed deleted runs clean up safely without touching valid runs", async () => {
+  // 1. Transient DB failure on scrapeRun.findUnique must retry and propagate (NEVER log run_deleted_before_start)
+  let lookupCalls = 0;
+  const flakyDb = {
+    withDbRetry: async (fn) => {
+      try { return await fn(0); } catch { return fn(1); }
+    },
+    scrapeRun: {
+      findUnique: async () => {
+        lookupCalls += 1;
+        const err = new Error("Can't reach database server");
+        err.code = "P1001";
+        throw err;
+      },
+    },
+  };
+  await assert.rejects(
+    () =>
+      processScrapeJob(
+        { id: "scrape-run-55", attemptsMade: 0, opts: { attempts: 2 }, data: { scrapeRunId: 55, query: "node", sources: ["remotive"] } },
+        { db: flakyDb, runDiscoveryFn: async () => { throw new Error("must not run discovery"); } },
+      ),
+    /Can't reach database server/,
+  );
+  assert.equal(lookupCalls, 2);
+
+  // 2. Transient DB error succeeds on retry -> run executes normally
+  let transientLookup = 0;
+  const recoveringDb = {
+    withDbRetry: async (fn) => {
+      try { return await fn(0); } catch { return fn(1); }
+    },
+    scrapeRun: {
+      findUnique: async () => {
+        transientLookup += 1;
+        if (transientLookup === 1) throw new Error("ECONNRESET");
+        return { id: 56, status: "queued", startedAt: null };
+      },
+      updateMany: async () => ({ count: 1 }),
+    },
+  };
+  const okRun = await processScrapeJob(
+    { id: "scrape-run-56", attemptsMade: 0, opts: { attempts: 2 }, data: { scrapeRunId: 56, query: "node", sources: ["remotive"] } },
+    { db: recoveringDb, runDiscoveryFn: async () => ({ status: "succeeded", results: {} }) },
+  );
+  assert.equal(okRun.status, "succeeded");
+  assert.equal(transientLookup, 2);
+
+  // 3. Confirmed deleted run -> returns abandoned, and reconcileStaleQueuedScrapeJobs removes stale jobs while keeping active/live runs
+  const h = createInMemoryQueueHarness();
+  const staleDeletedJob = h.addJob("scrape", { scrapeRunId: 1 }, { jobId: "scrape-run-1" });
+  const staleFinalJob = h.addJob("scrape", { scrapeRunId: 2 }, { jobId: "scrape-run-2" });
+  const validQueuedJob = h.addJob("scrape", { scrapeRunId: 3 }, { jobId: "scrape-run-3" });
+  const activeDeletedJob = h.addJob("scrape", { scrapeRunId: 4 }, { jobId: "scrape-run-4" });
+  // Move job 4 into active to prove active jobs are never removed by stale queue reconciliation
+  const bucket = h.getBucket("scrape");
+  bucket.wait.splice(bucket.wait.indexOf(activeDeletedJob), 1);
+  bucket.active.push(activeDeletedJob);
+
+  const removedIds = [];
+  const makeInspectableQueue = () => {
+    const base = h.createQueueClient("scrape");
+    const wrapJob = (j) => ({
+      ...j,
+      getState: async () => {
+        if (bucket.wait.includes(j)) return "waiting";
+        if (bucket.delayed.includes(j)) return "delayed";
+        if (bucket.active.includes(j)) return "active";
+        return "unknown";
+      },
+      remove: async () => {
+        removedIds.push(j.id);
+        for (const list of [bucket.wait, bucket.delayed]) {
+          const i = list.indexOf(j);
+          if (i !== -1) list.splice(i, 1);
+        }
+      },
+    });
+    return {
+      ...base,
+      getJobs: async (types) => {
+        const list = [];
+        if (types.includes("wait")) list.push(...bucket.wait);
+        if (types.includes("delayed")) list.push(...bucket.delayed);
+        return list.map(wrapJob);
+      },
+    };
+  };
+
+  const runsInDb = [
+    { id: 2, status: "succeeded" },
+    { id: 3, status: "queued" },
+  ];
+  const reconDb = {
+    scrapeRun: {
+      findMany: async ({ where }) => runsInDb.filter((r) => where.id.in.includes(r.id)),
+      findUnique: async ({ where }) => runsInDb.find((r) => r.id === where.id) || null,
+    },
+  };
+
+  // DB error during reconciliation must remove NOTHING
+  const failingReconDb = {
+    scrapeRun: {
+      findMany: async () => { throw new Error("DB unavailable"); },
+    },
+  };
+  const failedRecon = await reconcileStaleQueuedScrapeJobs({ db: failingReconDb, scrapeQueue: makeInspectableQueue() });
+  assert.equal(failedRecon.removed, 0);
+  assert.equal(bucket.wait.length, 3);
+
+  const recon = await reconcileStaleQueuedScrapeJobs({ db: reconDb, scrapeQueue: makeInspectableQueue() });
+  assert.equal(recon.removed, 2);
+  assert.deepEqual(removedIds, [staleDeletedJob.id, staleFinalJob.id]);
+  assert.deepEqual(bucket.wait.map((j) => j.id), [validQueuedJob.id]);
+  assert.deepEqual(bucket.active.map((j) => j.id), [activeDeletedJob.id]);
+
+  // 4. Abandoned runs in batchWorker are tracked in abandonedJobs (separate from completedJobs)
+  const hAbandoned = createInMemoryQueueHarness();
+  hAbandoned.addJob("scrape", { scrapeRunId: 991 });
+  hAbandoned.addJob("scrape", { scrapeRunId: 992 });
+  const resAb = await runBatchWorker(
+    { queues: ["scrape"], maxJobs: 1, maxDurationMs: 5_000, scrapeConcurrency: 1 },
+    {
+      createRedisConnFn: makeFakeRedisConn,
+      createQueueFn: (name) => hAbandoned.createQueueClient(name),
+      closeQueuesFn: async () => {},
+      connectDbFn: async () => {},
+      seedSourcesFn: async () => {},
+      disconnectDbFn: async () => {},
+      hasBrowserFn: () => true,
+      workerFactories: {
+        scrape: hAbandoned.createWorkerFactory("scrape", async (job) => {
+          if (job.data.scrapeRunId === 991) return { status: "abandoned", skipped: true, reason: "run_deleted" };
+          return { status: "succeeded" };
+        }),
+      },
+      sharedQueueConn: null,
+      registerSignals: false,
+      db: {},
+    },
+  );
+  assert.equal(resAb.exitCode, 0);
+  assert.equal(resAb.abandonedJobs, 1);
+  assert.equal(resAb.completedJobs, 1, "1 real job still processed within maxJobs=1 budget despite 1 abandoned stale run");
+});
+
+// ---------------------------------------------------------------------------
+// 8. Optional real-Redis BullMQ integration test (skipped unless TEST_REDIS_URL is set)
 // ---------------------------------------------------------------------------
 const TEST_REDIS_URL = process.env.TEST_REDIS_URL;
 test(

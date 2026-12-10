@@ -31,6 +31,15 @@ const workers = [
   createScrapeWorker({ connection: workerConnection }),
 ];
 
+for (const w of workers) {
+  if (w && typeof w.on === "function") {
+    w.on("error", (err) => {
+      const info = sanitizeDbError(err);
+      console.error(`[worker:${w.name || "unknown"}] error:`, info.message);
+    });
+  }
+}
+
 console.log("Workers started: ingest, match, apply, analytics, scrape");
 
 for (const signal of ["SIGINT", "SIGTERM"]) {

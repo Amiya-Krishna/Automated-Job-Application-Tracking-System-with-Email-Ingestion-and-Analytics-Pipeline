@@ -134,4 +134,5 @@ jobs:
           BATCH_MAX_JOBS: ${{ inputs.max_jobs || '25' }}
           BATCH_MAX_DURATION_MS: ${{ inputs.max_duration_ms || '480000' }}
           BATCH_QUEUES: ${{ inputs.queues || 'scrape,ingest,match,analytics' }}
+          BATCH_FAIL_ON_JOB_FAILURE: 'true'
         run: npm run worker:batch

@@ -1,5 +1,6 @@
 const { Worker } = require("bullmq");
 const { connection: defaultConnection } = require("../queue");
+const { buildWorkerRetentionOptions } = require("../queue/redisConfig");
 const prisma = require("../lib/prisma");
 const { query, sanitizeDbError } = prisma;
 const { redactSecrets } = require("../utils/structuredLog");
@@ -45,8 +46,11 @@ function createAnalyticsWorker({
   stalledInterval = 30000,
   lockDuration = 30000,
   maxStalledCount = 1,
+  removeOnComplete,
+  removeOnFail,
   db = null,
 } = {}) {
+  const retentionOpts = buildWorkerRetentionOptions({ removeOnComplete, removeOnFail });
   const worker = new Worker("analytics", () => processAnalyticsJob({ db }), {
     connection,
     concurrency,
@@ -54,8 +58,7 @@ function createAnalyticsWorker({
     stalledInterval,
     lockDuration,
     maxStalledCount,
-    removeOnComplete: true,
-    removeOnFail: false,
+    ...retentionOpts,
   });
 
   worker.on("failed", (job, err) => {

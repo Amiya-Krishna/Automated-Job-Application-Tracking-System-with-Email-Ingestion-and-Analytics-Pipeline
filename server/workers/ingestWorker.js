@@ -1,5 +1,6 @@
 const { Worker } = require("bullmq");
 const { connection: defaultConnection } = require("../queue");
+const { buildWorkerRetentionOptions } = require("../queue/redisConfig");
 const { ingestJob } = require("../services/ingestionService");
 const prisma = require("../lib/prisma");
 const { sanitizeDbError } = prisma;
@@ -43,9 +44,12 @@ function createIngestWorker({
   stalledInterval = 30000,
   lockDuration = 30000,
   maxStalledCount = 1,
+  removeOnComplete,
+  removeOnFail,
   db = prisma,
   ingestFn = ingestJob,
 } = {}) {
+  const retentionOpts = buildWorkerRetentionOptions({ removeOnComplete, removeOnFail });
   const worker = new Worker(
     "ingest",
     (bullJob) => processIngestJob(bullJob, { db, ingestFn }),
@@ -56,8 +60,7 @@ function createIngestWorker({
       stalledInterval,
       lockDuration,
       maxStalledCount,
-      removeOnComplete: true,
-      removeOnFail: false,
+      ...retentionOpts,
     },
   );
 

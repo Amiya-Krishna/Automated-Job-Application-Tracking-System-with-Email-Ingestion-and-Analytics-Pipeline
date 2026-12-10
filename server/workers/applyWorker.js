@@ -1,6 +1,7 @@
 const { Worker } = require("bullmq");
 const { chromium } = require("playwright");
 const { connection } = require("../queue");
+const { isTestEnv, buildWorkerRetentionOptions } = require("../queue/redisConfig");
 const { query } = require("../lib/prisma");
 const { prepareApplication, setStatus } = require("../services/applyEngine");
 
@@ -88,13 +89,22 @@ const applyWorker = new Worker(
   },
   {
     connection,
+    autorun: !isTestEnv,
+    skipWaitingForReady: isTestEnv,
+    skipVersionCheck: isTestEnv,
     concurrency: 2, // keep low — Playwright + per-domain rate limiting
     limiter: { max: 5, duration: 60_000 }, // global soft cap: 5 apply preps/min
+    ...buildWorkerRetentionOptions({ removeOnComplete: false, removeOnFail: false }),
   },
 );
 
 applyWorker.on("failed", (job, err) => {
   console.error(`[applyWorker] job ${job?.id} failed:`, err.message);
+});
+
+applyWorker.on("error", (err) => {
+  if (isTestEnv) return;
+  console.error("[applyWorker] error:", err?.message || err);
 });
 
 module.exports = applyWorker;

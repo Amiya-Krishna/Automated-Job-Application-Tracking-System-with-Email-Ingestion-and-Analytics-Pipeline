@@ -5,6 +5,62 @@ const { redactSecrets } = require("../utils/structuredLog");
 
 const isTestEnv = Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === "test");
 
+const DEFAULT_WORKER_REMOVE_ON_COMPLETE = Object.freeze({ count: 0 });
+const DEFAULT_WORKER_REMOVE_ON_FAIL = Object.freeze({ count: -1 });
+const DEFAULT_JOB_RETENTION_OPTIONS = Object.freeze({
+  removeOnComplete: true,
+  removeOnFail: false,
+});
+
+/**
+ * BullMQ WorkerOptions.removeOnComplete / removeOnFail only accept KeepJobs objects
+ * (`{ count }` or `{ age, count?, limit? }`), NOT booleans. Passing boolean `true`
+ * triggers `RedisQueueBackend.getKeepJobs(undefined, true) -> true`, crashing
+ * `moveToFinished-14.lua` (`attempt to index a non-table object(boolean) with key 'count'`).
+ */
+function normalizeKeepJobsOption(value, fallback = DEFAULT_WORKER_REMOVE_ON_COMPLETE) {
+  const safeFallback =
+    fallback && typeof fallback === "object" && !Array.isArray(fallback)
+      ? { ...fallback }
+      : { count: 0 };
+
+  if (value === undefined || value === null) {
+    return safeFallback;
+  }
+  if (typeof value === "boolean") {
+    return { count: value ? 0 : -1 };
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? { count: Math.trunc(value) } : safeFallback;
+  }
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const out = {};
+    if (typeof value.count === "number" && Number.isFinite(value.count)) {
+      out.count = Math.trunc(value.count);
+    }
+    if (typeof value.age === "number" && Number.isFinite(value.age)) {
+      out.age = value.age;
+    }
+    if (typeof value.limit === "number" && Number.isFinite(value.limit)) {
+      out.limit = Math.trunc(value.limit);
+    }
+    if (out.count !== undefined || out.age !== undefined) {
+      return out;
+    }
+  }
+  return safeFallback;
+}
+
+function buildWorkerRetentionOptions({
+  removeOnComplete = DEFAULT_WORKER_REMOVE_ON_COMPLETE,
+  removeOnFail = DEFAULT_WORKER_REMOVE_ON_FAIL,
+} = {}) {
+  return {
+    removeOnComplete: normalizeKeepJobsOption(removeOnComplete, DEFAULT_WORKER_REMOVE_ON_COMPLETE),
+    removeOnFail: normalizeKeepJobsOption(removeOnFail, DEFAULT_WORKER_REMOVE_ON_FAIL),
+  };
+}
+
 function resolveRedisUrl(env = process.env) {
   const raw = typeof env.REDIS_URL === "string" ? env.REDIS_URL.trim() : "";
   if (raw) {
@@ -88,7 +144,15 @@ function createRedisConnection(overrides = {}, env = process.env) {
 }
 
 function createQueue(name, queueConnection, opts = {}) {
-  const q = new Queue(name, { connection: queueConnection, ...opts });
+  const { defaultJobOptions, ...restOpts } = opts || {};
+  const q = new Queue(name, {
+    connection: queueConnection,
+    ...restOpts,
+    defaultJobOptions: {
+      ...DEFAULT_JOB_RETENTION_OPTIONS,
+      ...(defaultJobOptions || {}),
+    },
+  });
   q.on("error", () => {});
   return q;
 }
@@ -108,6 +172,11 @@ async function closeQueues(queues = [], conn = null) {
 
 module.exports = {
   isTestEnv,
+  DEFAULT_WORKER_REMOVE_ON_COMPLETE,
+  DEFAULT_WORKER_REMOVE_ON_FAIL,
+  DEFAULT_JOB_RETENTION_OPTIONS,
+  normalizeKeepJobsOption,
+  buildWorkerRetentionOptions,
   resolveRedisUrl,
   isTlsRedisUrl,
   buildRedisOptions,

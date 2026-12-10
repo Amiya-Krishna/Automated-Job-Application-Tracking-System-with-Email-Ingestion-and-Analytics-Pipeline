@@ -168,7 +168,8 @@ function parseBatchConfig(argv = process.argv.slice(2), env = process.env) {
     30_000,
     86_400_000,
   );
-  const failOnJobFailure = String(env.BATCH_FAIL_ON_JOB_FAILURE || "").toLowerCase() === "true";
+  const maxStalledCount = clampInt(env.BATCH_MAX_STALLED_COUNT, 2, 1, 5);
+  const failOnJobFailure = String(env.BATCH_FAIL_ON_JOB_FAILURE ?? "true").toLowerCase() !== "false";
 
   return {
     checkOnly,
@@ -181,6 +182,7 @@ function parseBatchConfig(argv = process.argv.slice(2), env = process.env) {
     defaultConcurrency,
     stalledIntervalMs,
     lockDurationMs,
+    maxStalledCount,
     retryWaitWindowMs,
     shutdownGraceMs,
     orphanStaleMs,
@@ -400,6 +402,113 @@ async function reconcileOrphanedScrapeRuns({
   }
 
   return { checked: candidates.length, reconciled };
+}
+
+const TERMINAL_RUN_STATUSES = new Set(["succeeded", "partial", "blocked", "failed"]);
+const REMOVABLE_QUEUED_STATES = new Set(["waiting", "delayed", "prioritized"]);
+
+/**
+ * Cleans up queued/delayed BullMQ `scrape` jobs whose ScrapeRun record was
+ * deleted or already finalized in Postgres, without ever touching active jobs
+ * or assuming deletion on DB query errors.
+ */
+async function reconcileStaleQueuedScrapeJobs({
+  db = null,
+  scrapeQueue = null,
+  maxInspect = 100,
+} = {}) {
+  const database = db || require("./lib/prisma");
+  if (
+    !scrapeQueue ||
+    typeof scrapeQueue.getJobs !== "function" ||
+    !database?.scrapeRun?.findMany
+  ) {
+    return { checked: 0, removed: 0 };
+  }
+
+  let queuedJobs = [];
+  try {
+    queuedJobs = await scrapeQueue.getJobs(["wait", "delayed", "prioritized"], 0, maxInspect - 1);
+  } catch {
+    return { checked: 0, removed: 0 };
+  }
+  if (!Array.isArray(queuedJobs) || queuedJobs.length === 0) {
+    return { checked: 0, removed: 0 };
+  }
+
+  const runIds = [
+    ...new Set(
+      queuedJobs
+        .map((j) => Number(j?.data?.scrapeRunId))
+        .filter((id) => Number.isInteger(id) && id > 0),
+    ),
+  ];
+  if (runIds.length === 0) {
+    return { checked: queuedJobs.length, removed: 0 };
+  }
+
+  let existingRows;
+  try {
+    const queryRuns = () =>
+      database.scrapeRun.findMany({
+        where: { id: { in: runIds } },
+        select: { id: true, status: true },
+      });
+    existingRows =
+      typeof database.withDbRetry === "function"
+        ? await database.withDbRetry(queryRuns, { maxRetries: 1, operation: "reconcile_stale_queued_runs" })
+        : await queryRuns();
+  } catch {
+    // Never remove jobs if DB verification failed.
+    return { checked: queuedJobs.length, removed: 0 };
+  }
+
+  const byId = new Map((existingRows || []).map((r) => [Number(r.id), r]));
+  let removed = 0;
+
+  for (const job of queuedJobs) {
+    const runId = Number(job?.data?.scrapeRunId);
+    if (!Number.isInteger(runId) || runId <= 0) continue;
+
+    let run = byId.get(runId) || null;
+    if (!run && typeof database.scrapeRun.findUnique === "function") {
+      try {
+        run = await database.scrapeRun.findUnique({
+          where: { id: runId },
+          select: { id: true, status: true },
+        });
+      } catch {
+        // Skip removal if individual confirmation fails.
+        continue;
+      }
+    }
+
+    const reason = !run
+      ? "run_deleted"
+      : TERMINAL_RUN_STATUSES.has(run.status)
+        ? `run_already_${run.status}`
+        : null;
+    if (!reason) continue;
+
+    try {
+      const state = typeof job.getState === "function" ? await job.getState() : null;
+      if (state && !REMOVABLE_QUEUED_STATES.has(state)) continue;
+      if (typeof job.remove === "function") {
+        await job.remove();
+        removed += 1;
+        logEvent("warn", "batchWorker", "stale_scrape_job_removed", {
+          jobId: job.id || null,
+          runId,
+          state: state || "unknown",
+          reason,
+        });
+      }
+    } catch {
+      // Ignore if job transitioned to active concurrently; scrapeWorker handles it safely.
+    }
+  }
+
+  return { checked: queuedJobs.length, removed };
 }
 
 function buildDefaultWorkerFactories() {
@@ -639,6 +748,10 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
         staleThresholdMs: config.orphanStaleMs,
         queuedStaleThresholdMs: config.orphanQueuedStaleMs,
       });
+      await reconcileStaleQueuedScrapeJobs({
+        db,
+        scrapeQueue: queuesByName.scrape,
+      });
     }
 
     // Lazily ensure shared producer queue connection (used by ingestionService -> matchQueue.add)
@@ -658,11 +771,16 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
     if (!backlog.hasWork) {
       const summary = {
         exitCode: 0,
+        status: "empty",
         stopReason: "empty_queue",
         claimedJobs: 0,
         completedJobs: 0,
+        abandonedJobs: 0,
         failedJobs: 0,
         terminalFailedJobs: 0,
+        workerErrors: 0,
+        unsettledJobs: 0,
+        perQueue: {},
         durationMs: Date.now() - startedAt,
       };
       logEvent("info", "batchWorker", "batch_complete", summary);
@@ -672,13 +790,16 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
     const deadlineAt = startedAt + config.maxDurationMs;
     let claimedJobs = 0;
     let completedJobs = 0;
+    let abandonedJobs = 0;
     let failedJobs = 0;
     let terminalFailedJobs = 0;
+    let workerErrors = 0;
     let browserUnavailable = false;
     let forcedShutdown = false;
     let stopReason = "drained";
     let signalAborting = false;
     let currentWakeCoordinator = null;
+    const perQueue = {};
 
     if (registerSignals) {
       for (const sig of ["SIGINT", "SIGTERM"]) {
@@ -712,7 +833,8 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
         stopReason = "max_duration_reached";
         break;
       }
-      if (claimedJobs >= config.maxJobs) {
+      const effectiveClaimed = () => Math.max(0, claimedJobs - abandonedJobs);
+      if (effectiveClaimed() >= config.maxJobs) {
         stopReason = "max_jobs_reached";
         break;
       }
@@ -745,13 +867,26 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
         qName === "scrape" || qName === "analytics"
           ? config.scrapeConcurrency
           : config.defaultConcurrency;
-      const remainingBudget = Math.max(1, config.maxJobs - claimedJobs);
+      const remainingBudget = Math.max(1, config.maxJobs - effectiveClaimed());
       const boundedConcurrency = Math.min(baseConcurrency, remainingBudget);
 
       let activeInFlight = 0;
       let limitPaused = false;
+      let fatalWorkerProtocolError = false;
       let wakeResolver = null;
       const idleWaiters = new Set();
+      const activeJobRefs = new WeakMap();
+      const stageStats = {
+        claimed: 0,
+        completed: 0,
+        abandoned: 0,
+        failed: 0,
+        terminalFailed: 0,
+        workerErrors: 0,
+        unsettled: 0,
+        forcedClose: false,
+      };
+      perQueue[qName] = stageStats;
 
       const notifyIdleWaiters = () => {
         if (activeInFlight === 0 && idleWaiters.size > 0) {
@@ -794,7 +929,7 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
         autorun: false,
         stalledInterval: config.stalledIntervalMs,
         lockDuration: config.lockDurationMs,
-        maxStalledCount: 1,
+        maxStalledCount: config.maxStalledCount ?? 2,
         db,
       });
 
@@ -806,51 +941,129 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
         }
       };
 
-      worker.on("active", () => {
+      const resumeStageWorker = async () => {
+        if (!limitPaused) return;
+        limitPaused = false;
+        if (typeof worker.resume === "function") {
+          await worker.resume().catch(() => {});
+        }
+      };
+
+      if (typeof worker.processJob === "function") {
+        const origProcessJob = worker.processJob.bind(worker);
+        worker.processJob = async (job, token, fetchNextCallback) => {
+          try {
+            return await origProcessJob(job, token, fetchNextCallback);
+          } finally {
+            const pendingCount = job && typeof job === "object" ? (activeJobRefs.get(job) || 0) : 0;
+            if (pendingCount > 0) {
+              activeJobRefs.set(job, pendingCount - 1);
+              activeInFlight = Math.max(0, activeInFlight - 1);
+              logEvent("warn", "batchWorker", "worker_job_exited_without_settlement", {
+                queue: qName,
+                jobId: job?.id || null,
+              });
+              notifyIdleWaiters();
+              wakeCoordinator();
+            }
+          }
+        };
+      }
+
+      worker.on("active", (job) => {
+        if (job && typeof job === "object") {
+          activeJobRefs.set(job, (activeJobRefs.get(job) || 0) + 1);
+        }
         activeInFlight += 1;
         claimedJobs += 1;
-        const left = config.maxJobs - claimedJobs;
-        if (left <= 0) {
+        stageStats.claimed += 1;
+        const left = config.maxJobs - effectiveClaimed();
+        if (left <= 0 || claimedJobs >= config.maxJobs + 50) {
           pauseStageWorker().finally(wakeCoordinator);
         } else if (typeof worker.concurrency === "number" && left < worker.concurrency) {
           worker.concurrency = Math.max(1, left);
         }
       });
 
-      worker.on("completed", () => {
+      worker.on("completed", (job, result) => {
+        if (job && typeof job === "object") {
+          const pendingCount = activeJobRefs.get(job) || 0;
+          if (pendingCount <= 0) return;
+          activeJobRefs.set(job, pendingCount - 1);
+        }
         activeInFlight = Math.max(0, activeInFlight - 1);
-        completedJobs += 1;
+        if (result && result.status === "abandoned") {
+          abandonedJobs += 1;
+          stageStats.abandoned += 1;
+          if (
+            limitPaused &&
+            !stopSignal &&
+            !signalAborting &&
+            !fatalWorkerProtocolError &&
+            Date.now() < deadlineAt &&
+            effectiveClaimed() < config.maxJobs &&
+            claimedJobs < config.maxJobs + 50
+          ) {
+            resumeStageWorker().finally(() => {
+              notifyIdleWaiters();
+              wakeCoordinator();
+            });
+            return;
+          }
+        } else {
+          completedJobs += 1;
+          stageStats.completed += 1;
+        }
         notifyIdleWaiters();
         wakeCoordinator();
       });
 
       worker.on("failed", (job, err) => {
+        if (job && typeof job === "object") {
+          const pendingCount = activeJobRefs.get(job) || 0;
+          if (pendingCount <= 0) return;
+          activeJobRefs.set(job, pendingCount - 1);
+        }
         activeInFlight = Math.max(0, activeInFlight - 1);
         failedJobs += 1;
+        stageStats.failed += 1;
         const maxAttempts = Math.max(1, Number(job?.opts?.attempts) || 1);
         const attemptsMade = job?.attemptsMade || 0;
         const isTerminal = err?.name === "UnrecoverableError" || attemptsMade >= maxAttempts;
         if (isTerminal) {
           terminalFailedJobs += 1;
+          stageStats.terminalFailed += 1;
         }
         notifyIdleWaiters();
         wakeCoordinator();
       });
 
       worker.on("error", (err) => {
+        workerErrors += 1;
+        stageStats.workerErrors += 1;
+        const msg = safeErrorMessage(err, db?.sanitizeDbError);
         logEvent("error", "batchWorker", "worker_error", {
           queue: qName,
-          error: safeErrorMessage(err, db?.sanitizeDbError),
+          error: msg,
         });
+        if (/ERR Error running script|Missing lock/i.test(msg)) {
+          fatalWorkerProtocolError = true;
+          pauseStageWorker().finally(wakeCoordinator);
+        } else {
+          wakeCoordinator();
+        }
       });
 
       const runPromise =
         typeof worker.run === "function"
           ? worker.run().catch((err) => {
+              workerErrors += 1;
+              stageStats.workerErrors += 1;
               logEvent("error", "batchWorker", "worker_run_error", {
                 queue: qName,
                 error: safeErrorMessage(err, db?.sanitizeDbError),
               });
+              wakeCoordinator();
             })
           : Promise.resolve();
 
@@ -867,10 +1080,16 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
         config.maxDurationMs,
         config.lockDurationMs + config.stalledIntervalMs * 2 + 3_000,
       );
+      const pollStepMs = config.maxDurationMs >= 10_000 ? 500 : 250;
 
       while (true) {
         if (stopSignal || signalAborting) {
           stopReason = `signal_${stopSignal || "SIGTERM"}`;
+          break;
+        }
+
+        if (fatalWorkerProtocolError) {
+          stopReason = "worker_protocol_error";
           break;
         }
 
@@ -880,9 +1099,12 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
           break;
         }
 
-        if (claimedJobs >= config.maxJobs) {
+        if (effectiveClaimed() >= config.maxJobs || claimedJobs >= config.maxJobs + 50) {
           await pauseStageWorker();
-          if (activeInFlight === 0) {
+          if (
+            activeInFlight === 0 &&
+            (effectiveClaimed() >= config.maxJobs || claimedJobs >= config.maxJobs + 50)
+          ) {
             stopReason = "max_jobs_reached";
             break;
           }
@@ -919,7 +1141,7 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
           }
         }
 
-        const remainingMs = Math.max(10, Math.min(250, deadlineAt - Date.now()));
+        const remainingMs = Math.max(10, Math.min(pollStepMs, deadlineAt - Date.now()));
         await new Promise((resolve) => {
           wakeResolver = resolve;
           const timer = setTimeout(() => {
@@ -934,27 +1156,60 @@ async function runBatchWorker(rawConfig = {}, deps = {}) {
         ...stageEntry,
         shutdownGraceMs: config.shutdownGraceMs,
       });
+      stageStats.forcedClose = stageShutdown.forcedClose;
+      stageStats.unsettled = Math.max(
+        0,
+        stageStats.claimed - stageStats.completed - stageStats.abandoned - stageStats.failed,
+      );
       if (stageShutdown.forcedClose) {
         forcedShutdown = true;
       }
       const idx = activeStageEntries.indexOf(stageEntry);
       if (idx !== -1) activeStageEntries.splice(idx, 1);
+      if (fatalWorkerProtocolError) {
+        break;
+      }
     }
 
-    const exitCode =
-      browserUnavailable || (config.failOnJobFailure && terminalFailedJobs > 0) ? 1 : 0;
+    const unsettledJobs = Math.max(0, claimedJobs - completedJobs - abandonedJobs - failedJobs);
+    const hasFailures =
+      browserUnavailable ||
+      workerErrors > 0 ||
+      forcedShutdown ||
+      unsettledJobs > 0 ||
+      stopReason === "stalled_recovery_timeout" ||
+      stopReason === "worker_protocol_error" ||
+      (config.failOnJobFailure && terminalFailedJobs > 0);
+    const exitCode = hasFailures ? 1 : 0;
+
+    let batchStatus;
+    if (browserUnavailable) {
+      batchStatus = "browser_unavailable";
+    } else if (hasFailures || terminalFailedJobs > 0) {
+      batchStatus = completedJobs > 0 ? "partial_failure" : "failed";
+    } else if (stopReason === "drained" && (failedJobs === 0 || (terminalFailedJobs === 0 && completedJobs > 0))) {
+      batchStatus = "succeeded";
+    } else {
+      batchStatus = "partial";
+    }
+
     const summary = {
       exitCode,
+      status: batchStatus,
       stopReason,
       forcedShutdown,
       browserUnavailable,
       claimedJobs,
       completedJobs,
+      abandonedJobs,
       failedJobs,
       terminalFailedJobs,
+      workerErrors,
+      unsettledJobs,
+      perQueue,
       durationMs: Date.now() - startedAt,
     };
-    logEvent("info", "batchWorker", "batch_complete", summary);
+    logEvent(exitCode === 0 ? "info" : "error", "batchWorker", "batch_complete", summary);
     return summary;
   } catch (err) {
     const msg = safeErrorMessage(err, prismaMod?.sanitizeDbError);
@@ -1035,6 +1290,7 @@ module.exports = {
   isLoopbackHost,
   inspectQueueBacklog,
   reconcileOrphanedScrapeRuns,
+  reconcileStaleQueuedScrapeJobs,
   waitForRedisReady,
   shutdownStageWorker,
   closeWorkersWithGrace,

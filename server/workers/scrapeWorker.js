@@ -1,6 +1,7 @@
 const { Worker, UnrecoverableError } = require("bullmq");
 const { Prisma } = require("../generated/prisma/client");
 const { connection: defaultConnection } = require("../queue");
+const { buildWorkerRetentionOptions } = require("../queue/redisConfig");
 const prisma = require("../lib/prisma");
 const { withDbRetry, sanitizeDbError } = prisma;
 const { logEvent } = require("../utils/structuredLog");
@@ -33,14 +34,14 @@ async function claimScrapeRunAttempt(scrapeRunId, prevStartedAt, db = prisma) {
   };
 
   try {
-    return typeof withDbRetry === "function"
-      ? await withDbRetry(exec, { maxRetries: 2, operation: "scrape_worker_claim_attempt" })
+    return typeof withDbRetry === "function" && (db === prisma || typeof db?.withDbRetry === "function")
+      ? await (db?.withDbRetry || withDbRetry)(exec, { maxRetries: 2, operation: "scrape_worker_claim_attempt" })
       : await exec();
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
       return { claimed: false, claimStartedAt };
     }
-    return { claimed: true, claimStartedAt };
+    throw err;
   }
 }
 
@@ -147,15 +148,26 @@ async function processScrapeJob(bullJob, { db = prisma, runDiscoveryFn = runDisc
 
   let existing = null;
   if (db?.scrapeRun?.findUnique) {
-    existing = await db.scrapeRun
-      .findUnique({ where: { id: scrapeRunId }, select: { id: true, status: true, startedAt: true } })
-      .catch(() => null);
+    const fetchRun = () =>
+      db.scrapeRun.findUnique({
+        where: { id: scrapeRunId },
+        select: { id: true, status: true, startedAt: true },
+      });
+    const retryHelper =
+      typeof db?.withDbRetry === "function"
+        ? db.withDbRetry.bind(db)
+        : db === prisma && typeof withDbRetry === "function"
+          ? withDbRetry
+          : null;
+    existing = retryHelper
+      ? await retryHelper(fetchRun, { maxRetries: 2, operation: "scrape_worker_lookup_run" })
+      : await fetchRun();
     if (!existing) {
       logEvent("warn", "scrapeWorker", "run_deleted_before_start", {
         runId: scrapeRunId,
         stage: "worker_start",
       });
-      return { status: "abandoned", reason: "run_deleted" };
+      return { status: "abandoned", skipped: true, reason: "run_deleted" };
     }
     if (TERMINAL_RUN_STATUSES.has(existing.status)) {
       logEvent("info", "scrapeWorker", "run_already_finalized", {
@@ -262,9 +274,12 @@ function createScrapeWorker({
   stalledInterval = 30000,
   lockDuration = 60000,
   maxStalledCount = 1,
+  removeOnComplete,
+  removeOnFail,
   db = prisma,
   runDiscoveryFn = runDiscovery,
 } = {}) {
+  const retentionOpts = buildWorkerRetentionOptions({ removeOnComplete, removeOnFail });
   const worker = new Worker(
     "scrape",
     (bullJob) => processScrapeJob(bullJob, { db, runDiscoveryFn }),
@@ -275,8 +290,7 @@ function createScrapeWorker({
       stalledInterval,
       lockDuration,
       maxStalledCount,
-      removeOnComplete: true,
-      removeOnFail: false,
+      ...retentionOpts,
     },
   );
 

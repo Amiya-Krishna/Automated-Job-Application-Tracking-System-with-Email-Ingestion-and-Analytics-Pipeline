@@ -125,7 +125,12 @@ router.post("/:jobId", async (req, res) => {
     await applyQueue.add(
       "prepare",
       { jobId, ownerUserId: req.user.id },
-      { attempts: 3, backoff: { type: "exponential", delay: 5000 } },
+      {
+        attempts: 3,
+        backoff: { type: "exponential", delay: 5000 },
+        removeOnComplete: false,
+        removeOnFail: false,
+      },
     );
 
     res.status(202).json({
@@ -218,7 +223,11 @@ router.post("/:id/submit", async (req, res) => {
       data: { status: "Applied" },
     });
 
-    await analyticsQueue.add("recompute", {});
+    await analyticsQueue.add(
+      "recompute",
+      {},
+      { removeOnComplete: true, removeOnFail: false },
+    );
 
     res.json({ status: "applied", jobId: application.job_id });
   } catch (err) {
@@ -273,7 +282,11 @@ router.post("/:id/outcome", async (req, res) => {
     });
 
     await updateWeightsFromOutcome(application.job_id, status);
-    await analyticsQueue.add("recompute", {});
+    await analyticsQueue.add(
+      "recompute",
+      {},
+      { removeOnComplete: true, removeOnFail: false },
+    );
 
     res.json({ status: "updated" });
   } catch (err) {
